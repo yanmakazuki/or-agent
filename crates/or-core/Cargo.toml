@@ -1,0 +1,23 @@
+[package]
+name = "or-core"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+crate-type = ["lib", "cdylib"]
+name = "or_core"
+
+[dependencies]
+uniffi.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml.workspace = true
+rusqlite.workspace = true
+thiserror.workspace = true
+uuid.workspace = true
+chrono.workspace = true
+futures-util.workspace = true
+url.workspace = true

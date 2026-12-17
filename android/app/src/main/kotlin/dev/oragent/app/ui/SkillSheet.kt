@@ -1,0 +1,286 @@
+package dev.oragent.app.ui
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import uniffi.or_core.Skill
+import uniffi.or_core.SkillSource
+import uniffi.or_core.SkillSummary
+
+private val DEFAULT_SKILL_TEMPLATE = """
+---
+id: custom-assistant
+name: カスタム調査スキル
+description: Web検索を使って要点を3行でまとめるスキル
+tools:
+  - name: openrouter_web_search
+    description: OpenRouterのWeb検索を実行します
+    approval: AlwaysAllow
+    kind:
+      type: open_router_server_web_search
+      engine: Auto
+      max_results: 5
+---
+回答は結論を先に3行で述べ、その後に根拠URLを列挙してください。
+""".trimIndent()
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+fun SkillSheet(
+    skills: List<SkillSummary>,
+    activeSkillIds: List<String>,
+    inspectedSkill: Skill?,
+    onToggleSkill: (String, Boolean) -> Unit,
+    onInspectSkill: (String?) -> Unit,
+    onImportSkill: (String, () -> Unit) -> Unit,
+    onDeleteSkill: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var showImportDialog by remember { mutableStateOf(false) }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .fillMaxHeight(0.85f)
+                .padding(horizontal = 16.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "スキル管理",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Button(onClick = { showImportDialog = true }) {
+                    Text("＋ SKILL.md 追加")
+                }
+            }
+
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = "有効にしたスキルのシステム指示とツール定義が現在のチャットに適用されます。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+            HorizontalDivider()
+            Spacer(modifier = Modifier.height(10.dp))
+
+            LazyColumn(
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                items(skills, key = { it.id }) { skill ->
+                    val isEnabled = activeSkillIds.contains(skill.id)
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.padding(14.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            text = skill.name,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                        Surface(
+                                            color = MaterialTheme.colorScheme.secondaryContainer,
+                                            shape = MaterialTheme.shapes.extraSmall,
+                                        ) {
+                                            Text(
+                                                text = if (skill.source == SkillSource.BUNDLED) "同梱" else "カスタム",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                            )
+                                        }
+                                    }
+                                    if (skill.description.isNotBlank()) {
+                                        Text(
+                                            text = skill.description,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                                Switch(
+                                    checked = isEnabled,
+                                    onCheckedChange = { checked -> onToggleSkill(skill.id, checked) },
+                                )
+                            }
+
+                            if (skill.toolNames.isNotEmpty()) {
+                                Spacer(modifier = Modifier.height(8.dp))
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    skill.toolNames.forEach { toolName ->
+                                        AssistChip(
+                                            onClick = { onInspectSkill(skill.id) },
+                                            label = {
+                                                Text(
+                                                    text = "tool: $toolName",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                )
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End,
+                            ) {
+                                TextButton(onClick = { onInspectSkill(skill.id) }) {
+                                    Text("詳細を見る")
+                                }
+                                if (skill.source != SkillSource.BUNDLED) {
+                                    TextButton(onClick = { onDeleteSkill(skill.id) }) {
+                                        Text("削除", color = MaterialTheme.colorScheme.error)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showImportDialog) {
+        SkillImportDialog(
+            onConfirm = { markdown ->
+                onImportSkill(markdown) { showImportDialog = false }
+            },
+            onDismiss = { showImportDialog = false },
+        )
+    }
+
+    if (inspectedSkill != null) {
+        AlertDialog(
+            onDismissRequest = { onInspectSkill(null) },
+            title = { Text("${inspectedSkill.name} (${inspectedSkill.id})") },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "システム指示:",
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                    Text(
+                        text = inspectedSkill.instructionsMarkdown.ifBlank { "(指示本文なし)" },
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = FontFamily.Monospace,
+                    )
+                    if (inspectedSkill.tools.isNotEmpty()) {
+                        HorizontalDivider()
+                        Text(
+                            text = "バインド済みツール (${inspectedSkill.tools.size}):",
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                        inspectedSkill.tools.forEach { t ->
+                            Text(
+                                text = "• ${t.name}: ${t.description} [${t.approval}]",
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { onInspectSkill(null) }) {
+                    Text("閉じる")
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun SkillImportDialog(
+    onConfirm: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var markdown by remember { mutableStateOf(DEFAULT_SKILL_TEMPLATE) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("SKILL.md をインポート") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "YAMLフロントマター (id, name, tools) とMarkdown指示本文を入力してください。",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                OutlinedTextField(
+                    value = markdown,
+                    onValueChange = { markdown = it },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(280.dp),
+                    textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                )
+            }
+        },
+        dismissButton = {
+            OutlinedButton(onClick = onDismiss) {
+                Text("キャンセル")
+            }
+        },
+        confirmButton = {
+            Button(onClick = { onConfirm(markdown) }) {
+                Text("登録して有効化")
+            }
+        },
+    )
+}
