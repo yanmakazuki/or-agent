@@ -78,7 +78,7 @@ import uniffi.or_core.WebSearchMode
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ChatScreen(viewModel: ChatViewModel) {
+fun ChatScreen(viewModel: ChatViewModel, strings: AppStrings) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
@@ -109,7 +109,7 @@ fun ChatScreen(viewModel: ChatViewModel) {
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "OR Agent",
+                        text = "OpenRouter",
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold,
                     )
@@ -119,7 +119,7 @@ fun ChatScreen(viewModel: ChatViewModel) {
                             scope.launch { drawerState.close() }
                         },
                     ) {
-                        Text("＋ 新規")
+                        Text(strings.newChat, maxLines = 1, softWrap = false)
                     }
                 }
                 HorizontalDivider()
@@ -133,7 +133,7 @@ fun ChatScreen(viewModel: ChatViewModel) {
                             label = {
                                 Column {
                                     Text(
-                                        text = conv.title,
+                                        text = displayConversationTitle(conv.title, strings),
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
@@ -148,7 +148,7 @@ fun ChatScreen(viewModel: ChatViewModel) {
                             },
                             badge = {
                                 TextButton(onClick = { viewModel.deleteConversation(conv.id) }) {
-                                    Text("削除", style = MaterialTheme.typography.labelSmall)
+                                    Text(strings.delete, style = MaterialTheme.typography.labelSmall)
                                 }
                             },
                             selected = selected,
@@ -161,6 +161,14 @@ fun ChatScreen(viewModel: ChatViewModel) {
                     }
                 }
                 HorizontalDivider()
+                DrawerSettingsSection(
+                    language = state.language,
+                    themeMode = state.themeMode,
+                    strings = strings,
+                    onSelectLanguage = viewModel::setLanguage,
+                    onSelectTheme = viewModel::setThemeMode,
+                )
+                HorizontalDivider()
                 TextButton(
                     onClick = {
                         scope.launch { drawerState.close() }
@@ -170,8 +178,7 @@ fun ChatScreen(viewModel: ChatViewModel) {
                         .fillMaxWidth()
                         .padding(12.dp),
                 ) {
-                    val hint = viewModel.getMaskedApiKeyHint()
-                    Text(if (hint != null) "APIキー設定 ($hint)" else "OpenRouter APIキーを設定")
+                    Text(strings.apiKeyLabel(viewModel.getMaskedApiKeyHint()))
                 }
             }
         },
@@ -181,12 +188,14 @@ fun ChatScreen(viewModel: ChatViewModel) {
                 TopAppBar(
                     navigationIcon = {
                         TextButton(onClick = { scope.launch { drawerState.open() } }) {
-                            Text("≡ 履歴")
+                            Text(strings.history, maxLines = 1, softWrap = false)
                         }
                     },
                     title = {
-                        val currentModelId = state.conversation?.modelId ?: "モデル未選択"
-                        val displayModel = state.models.find { it.id == currentModelId }?.name ?: currentModelId
+                        val currentModelId = state.conversation?.modelId
+                        val displayModel = currentModelId?.let { id ->
+                            state.models.find { it.id == id }?.name ?: id
+                        } ?: strings.noModelSelected
                         Surface(
                             color = MaterialTheme.colorScheme.secondaryContainer,
                             shape = MaterialTheme.shapes.medium,
@@ -203,7 +212,7 @@ fun ChatScreen(viewModel: ChatViewModel) {
                     },
                     actions = {
                         TextButton(onClick = { showApiKeyDialog = true }) {
-                            Text(if (state.hasApiKey) "Key✓" else "Key未設定")
+                            Text(strings.keyConfigured.takeIf { state.hasApiKey } ?: strings.keyNotSet)
                         }
                     },
                 )
@@ -219,6 +228,7 @@ fun ChatScreen(viewModel: ChatViewModel) {
                         engine = WebSearchEngine.AUTO,
                         maxResults = 5u,
                     ),
+                    strings = strings,
                     onUpdateWebSearch = viewModel::updateWebSearch,
                     onOpenSkills = { showSkillSheet = true },
                     onSend = {
@@ -237,18 +247,18 @@ fun ChatScreen(viewModel: ChatViewModel) {
             ) {
                 if (!state.hasApiKey) {
                     BannerCard(
-                        text = "OpenRouterのAPIキーが未設定です。タップしてAndroid Keystoreに保存してください。",
+                        text = strings.missingApiKeyBanner,
                         isError = false,
-                        actionLabel = "設定する",
+                        actionLabel = strings.setupAction,
                         onAction = { showApiKeyDialog = true },
                     )
                 }
 
                 state.conversation?.compatibilityIssues?.forEach { issue ->
                     BannerCard(
-                        text = formatCompatibilityIssue(issue),
+                        text = formatCompatibilityIssue(issue, strings),
                         isError = false,
-                        actionLabel = "モデル変更",
+                        actionLabel = strings.chooseModel,
                         onAction = { showModelSheet = true },
                     )
                 }
@@ -257,7 +267,7 @@ fun ChatScreen(viewModel: ChatViewModel) {
                     BannerCard(
                         text = state.errorMessage.orEmpty(),
                         isError = true,
-                        actionLabel = "閉じる",
+                        actionLabel = strings.dismissAction,
                         onAction = viewModel::clearError,
                     )
                 }
@@ -265,6 +275,7 @@ fun ChatScreen(viewModel: ChatViewModel) {
                 val messages = state.conversation?.messages.orEmpty()
                 if (messages.isEmpty() && !state.isGenerating) {
                     EmptyChatPlaceholder(
+                        strings = strings,
                         onOpenModels = { showModelSheet = true },
                         onOpenSkills = { showSkillSheet = true },
                     )
@@ -278,7 +289,7 @@ fun ChatScreen(viewModel: ChatViewModel) {
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         items(messages, key = { it.id }) { msg ->
-                            MessageItem(msg)
+                            MessageItem(msg, strings)
                         }
                         if (state.isGenerating) {
                             item(key = "streaming_turn") {
@@ -287,6 +298,7 @@ fun ChatScreen(viewModel: ChatViewModel) {
                                     reasoning = state.streamingReasoning,
                                     toolCalls = state.streamingToolCalls,
                                     citations = state.streamingCitations,
+                                    strings = strings,
                                 )
                             }
                         }
@@ -302,6 +314,7 @@ fun ChatScreen(viewModel: ChatViewModel) {
             selectedModelId = state.conversation?.modelId,
             filter = state.modelFilter,
             isRefreshing = state.isRefreshingModels,
+            strings = strings,
             onFilterChange = viewModel::updateModelFilter,
             onRefreshModels = viewModel::refreshModelsFromOpenRouter,
             onTogglePinned = viewModel::toggleModelPinned,
@@ -315,6 +328,7 @@ fun ChatScreen(viewModel: ChatViewModel) {
             skills = state.skills,
             activeSkillIds = state.conversation?.activeSkillIds.orEmpty(),
             inspectedSkill = state.inspectedSkill,
+            strings = strings,
             onToggleSkill = viewModel::toggleSkill,
             onInspectSkill = viewModel::inspectSkill,
             onImportSkill = viewModel::importSkillMarkdown,
@@ -325,10 +339,12 @@ fun ChatScreen(viewModel: ChatViewModel) {
 
     if (showApiKeyDialog) {
         ApiKeyDialog(
+            strings = strings,
             maskedHint = viewModel.getMaskedApiKeyHint(),
             onSave = { key ->
-                viewModel.saveApiKey(key)
-                showApiKeyDialog = false
+                if (viewModel.saveApiKey(key)) {
+                    showApiKeyDialog = false
+                }
             },
             onDismiss = { showApiKeyDialog = false },
         )
@@ -337,8 +353,81 @@ fun ChatScreen(viewModel: ChatViewModel) {
     state.pendingApproval?.let { approval ->
         ToolApprovalDialog(
             request = approval,
+            strings = strings,
             onDecision = { allow -> viewModel.resolveToolApproval(approval.callId, allow) },
         )
+    }
+}
+
+@Composable
+private fun DrawerSettingsSection(
+    language: AppLanguage,
+    themeMode: ThemeMode,
+    strings: AppStrings,
+    onSelectLanguage: (AppLanguage) -> Unit,
+    onSelectTheme: (ThemeMode) -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Text(
+            text = strings.language,
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            FilterChip(
+                selected = language == AppLanguage.SYSTEM,
+                onClick = { onSelectLanguage(AppLanguage.SYSTEM) },
+                label = { Text(strings.languageSystem, maxLines = 1, softWrap = false) },
+            )
+            FilterChip(
+                selected = language == AppLanguage.JAPANESE,
+                onClick = { onSelectLanguage(AppLanguage.JAPANESE) },
+                label = { Text(strings.languageJapanese, maxLines = 1, softWrap = false) },
+            )
+            FilterChip(
+                selected = language == AppLanguage.ENGLISH,
+                onClick = { onSelectLanguage(AppLanguage.ENGLISH) },
+                label = { Text(strings.languageEnglish, maxLines = 1, softWrap = false) },
+            )
+        }
+
+        Text(
+            text = strings.theme,
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            FilterChip(
+                selected = themeMode == ThemeMode.SYSTEM,
+                onClick = { onSelectTheme(ThemeMode.SYSTEM) },
+                label = { Text(strings.themeSystem, maxLines = 1, softWrap = false) },
+            )
+            FilterChip(
+                selected = themeMode == ThemeMode.LIGHT,
+                onClick = { onSelectTheme(ThemeMode.LIGHT) },
+                label = { Text(strings.themeLight, maxLines = 1, softWrap = false) },
+            )
+            FilterChip(
+                selected = themeMode == ThemeMode.DARK,
+                onClick = { onSelectTheme(ThemeMode.DARK) },
+                label = { Text(strings.themeDark, maxLines = 1, softWrap = false) },
+            )
+        }
     }
 }
 
@@ -349,6 +438,7 @@ private fun ComposerBar(
     isGenerating: Boolean,
     activeSkillCount: Int,
     webSearch: WebSearchConfig,
+    strings: AppStrings,
     onUpdateWebSearch: (WebSearchConfig) -> Unit,
     onOpenSkills: () -> Unit,
     onSend: () -> Unit,
@@ -379,21 +469,21 @@ private fun ComposerBar(
                     FilterChip(
                         selected = webSearch.mode != WebSearchMode.DISABLED,
                         onClick = { showWebMenu = true },
-                        label = { Text(formatWebSearchLabel(webSearch)) },
+                        label = { Text(formatWebSearchLabel(webSearch, strings), maxLines = 1, softWrap = false) },
                     )
                     DropdownMenu(
                         expanded = showWebMenu,
                         onDismissRequest = { showWebMenu = false },
                     ) {
                         DropdownMenuItem(
-                            text = { Text("Web検索: OFF") },
+                            text = { Text(strings.webSearchOff) },
                             onClick = {
                                 onUpdateWebSearch(webSearch.copy(mode = WebSearchMode.DISABLED))
                                 showWebMenu = false
                             },
                         )
                         DropdownMenuItem(
-                            text = { Text("OpenRouter検索 (Auto / 推奨)") },
+                            text = { Text(strings.webSearchOpenRouterAuto) },
                             onClick = {
                                 onUpdateWebSearch(
                                     WebSearchConfig(
@@ -406,7 +496,7 @@ private fun ComposerBar(
                             },
                         )
                         DropdownMenuItem(
-                            text = { Text("OpenRouter検索 (Exa)") },
+                            text = { Text(strings.webSearchOpenRouterExa) },
                             onClick = {
                                 onUpdateWebSearch(
                                     WebSearchConfig(
@@ -419,7 +509,7 @@ private fun ComposerBar(
                             },
                         )
                         DropdownMenuItem(
-                            text = { Text("OpenRouter検索 (Native Provider)") },
+                            text = { Text(strings.webSearchOpenRouterNative) },
                             onClick = {
                                 onUpdateWebSearch(
                                     WebSearchConfig(
@@ -432,7 +522,7 @@ private fun ComposerBar(
                             },
                         )
                         DropdownMenuItem(
-                            text = { Text("OpenRouter検索 (Perplexity)") },
+                            text = { Text(strings.webSearchOpenRouterPerplexity) },
                             onClick = {
                                 onUpdateWebSearch(
                                     WebSearchConfig(
@@ -445,7 +535,7 @@ private fun ComposerBar(
                             },
                         )
                         DropdownMenuItem(
-                            text = { Text("ローカル検索 (DuckDuckGo / 追加料金なし)") },
+                            text = { Text(strings.webSearchLocalDdg) },
                             onClick = {
                                 onUpdateWebSearch(
                                     WebSearchConfig(
@@ -465,8 +555,13 @@ private fun ComposerBar(
                     onClick = onOpenSkills,
                     label = {
                         Text(
-                            if (activeSkillCount > 0) "スキル ($activeSkillCount) 有効"
-                            else "スキルを選択"
+                            text = if (activeSkillCount > 0) {
+                                strings.skillsActive(activeSkillCount)
+                            } else {
+                                strings.selectSkills
+                            },
+                            maxLines = 1,
+                            softWrap = false,
                         )
                     },
                 )
@@ -484,7 +579,7 @@ private fun ComposerBar(
                     onValueChange = onPromptChange,
                     modifier = Modifier.weight(1f),
                     maxLines = 5,
-                    placeholder = { Text("メッセージを入力…") },
+                    placeholder = { Text(strings.messagePlaceholder) },
                 )
                 if (isGenerating) {
                     Button(
@@ -493,14 +588,14 @@ private fun ComposerBar(
                             containerColor = MaterialTheme.colorScheme.error,
                         ),
                     ) {
-                        Text("停止")
+                        Text(strings.stop, maxLines = 1, softWrap = false)
                     }
                 } else {
                     Button(
                         onClick = onSend,
                         enabled = prompt.isNotBlank(),
                     ) {
-                        Text("送信")
+                        Text(strings.send, maxLines = 1, softWrap = false)
                     }
                 }
             }
@@ -509,7 +604,7 @@ private fun ComposerBar(
 }
 
 @Composable
-private fun MessageItem(message: MessageRecord) {
+private fun MessageItem(message: MessageRecord, strings: AppStrings) {
     val isUser = message.role == MessageRole.USER
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -531,11 +626,11 @@ private fun MessageItem(message: MessageRecord) {
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 if (!message.reasoning.isNullOrBlank()) {
-                    ReasoningBlock(reasoning = message.reasoning.orEmpty())
+                    ReasoningBlock(reasoning = message.reasoning.orEmpty(), strings = strings)
                 }
                 if (message.toolCalls.isNotEmpty()) {
                     message.toolCalls.forEach { tc ->
-                        ToolCallCard(tc)
+                        ToolCallCard(tc, strings)
                     }
                 }
                 if (message.content.isNotBlank()) {
@@ -545,12 +640,14 @@ private fun MessageItem(message: MessageRecord) {
                     )
                 }
                 if (message.citations.isNotEmpty()) {
-                    CitationsBlock(citations = message.citations)
+                    CitationsBlock(citations = message.citations, strings = strings)
                 }
                 message.usage?.let { u ->
-                    val wsInfo = if (u.webSearchRequests > 0u) " · Web検索 ${u.webSearchRequests}回" else ""
                     Text(
-                        text = "${u.promptTokens + u.completionTokens} tok$wsInfo",
+                        text = strings.usageSummary(
+                            totalTokens = (u.promptTokens + u.completionTokens).toInt(),
+                            webSearches = u.webSearchRequests.toInt(),
+                        ),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -566,6 +663,7 @@ private fun StreamingAssistantItem(
     reasoning: String,
     toolCalls: List<ToolCallRecord>,
     citations: List<UrlCitation>,
+    strings: AppStrings,
 ) {
     Surface(
         color = MaterialTheme.colorScheme.surfaceVariant,
@@ -579,17 +677,17 @@ private fun StreamingAssistantItem(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             if (reasoning.isNotBlank()) {
-                ReasoningBlock(reasoning = reasoning, initiallyExpanded = true)
+                ReasoningBlock(reasoning = reasoning, strings = strings, initiallyExpanded = true)
             }
             toolCalls.forEach { tc ->
-                ToolCallCard(tc)
+                ToolCallCard(tc, strings)
             }
             Text(
-                text = text.ifBlank { "応答を生成中…" },
+                text = text.ifBlank { strings.generatingResponse },
                 style = MaterialTheme.typography.bodyMedium,
             )
             if (citations.isNotEmpty()) {
-                CitationsBlock(citations = citations)
+                CitationsBlock(citations = citations, strings = strings)
             }
         }
     }
@@ -598,6 +696,7 @@ private fun StreamingAssistantItem(
 @Composable
 private fun ReasoningBlock(
     reasoning: String,
+    strings: AppStrings,
     initiallyExpanded: Boolean = false,
 ) {
     var expanded by remember { mutableStateOf(initiallyExpanded) }
@@ -610,7 +709,7 @@ private fun ReasoningBlock(
     ) {
         Column(modifier = Modifier.padding(8.dp)) {
             Text(
-                text = if (expanded) "▼ 思考過程 (Reasoning)" else "▶ 思考過程を表示",
+                text = if (expanded) strings.reasoningExpanded else strings.reasoningCollapsed,
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.SemiBold,
             )
@@ -627,14 +726,14 @@ private fun ReasoningBlock(
 }
 
 @Composable
-private fun ToolCallCard(record: ToolCallRecord) {
+private fun ToolCallCard(record: ToolCallRecord, strings: AppStrings) {
     var showDetail by remember { mutableStateOf(false) }
     val statusText = when (record.status) {
-        ToolCallStatus.RUNNING -> "実行中…"
-        ToolCallStatus.AWAITING_APPROVAL -> "承認待ち"
-        ToolCallStatus.SUCCEEDED -> "完了"
-        ToolCallStatus.DENIED_BY_USER -> "拒否"
-        ToolCallStatus.FAILED -> "エラー"
+        ToolCallStatus.RUNNING -> strings.toolStatusRunning
+        ToolCallStatus.AWAITING_APPROVAL -> strings.toolStatusAwaitingApproval
+        ToolCallStatus.SUCCEEDED -> strings.toolStatusSucceeded
+        ToolCallStatus.DENIED_BY_USER -> strings.toolStatusDenied
+        ToolCallStatus.FAILED -> strings.toolStatusFailed
     }
     Surface(
         color = MaterialTheme.colorScheme.surface,
@@ -662,14 +761,14 @@ private fun ToolCallCard(record: ToolCallRecord) {
             if (showDetail) {
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    text = "Args: ${record.argumentsJson}",
+                    text = "${strings.argsLabel} ${record.argumentsJson}",
                     style = MaterialTheme.typography.bodySmall,
                     fontFamily = FontFamily.Monospace,
                 )
                 record.output?.let { out ->
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "Result: ${out.take(400)}",
+                        text = "${strings.resultLabel} ${out.take(400)}",
                         style = MaterialTheme.typography.bodySmall,
                         fontFamily = FontFamily.Monospace,
                     )
@@ -681,11 +780,11 @@ private fun ToolCallCard(record: ToolCallRecord) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun CitationsBlock(citations: List<UrlCitation>) {
+private fun CitationsBlock(citations: List<UrlCitation>, strings: AppStrings) {
     val uriHandler = LocalUriHandler.current
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(
-            text = "参照元:",
+            text = strings.sourcesLabel,
             style = MaterialTheme.typography.labelSmall,
             fontWeight = FontWeight.SemiBold,
         )
@@ -743,7 +842,7 @@ private fun BannerCard(
             )
             Spacer(modifier = Modifier.width(8.dp))
             TextButton(onClick = onAction) {
-                Text(actionLabel)
+                Text(actionLabel, maxLines = 1, softWrap = false)
             }
         }
     }
@@ -751,6 +850,7 @@ private fun BannerCard(
 
 @Composable
 private fun EmptyChatPlaceholder(
+    strings: AppStrings,
     onOpenModels: () -> Unit,
     onOpenSkills: () -> Unit,
 ) {
@@ -762,23 +862,23 @@ private fun EmptyChatPlaceholder(
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Text(
-            text = "OpenRouter + スキル対応チャット",
+            text = strings.placeholderTitle,
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.SemiBold,
         )
         Spacer(modifier = Modifier.height(8.dp))
         Text(
-            text = "上部のモデルバーからモデルを切り替え、下部のチップからWeb検索やSKILL.mdを有効化できます。",
+            text = strings.placeholderBody,
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Spacer(modifier = Modifier.height(16.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             OutlinedButton(onClick = onOpenModels) {
-                Text("モデルを選ぶ")
+                Text(strings.chooseModel)
             }
             OutlinedButton(onClick = onOpenSkills) {
-                Text("スキルを設定")
+                Text(strings.manageSkills)
             }
         }
     }
@@ -786,6 +886,7 @@ private fun EmptyChatPlaceholder(
 
 @Composable
 private fun ApiKeyDialog(
+    strings: AppStrings,
     maskedHint: String?,
     onSave: (String) -> Unit,
     onDismiss: () -> Unit,
@@ -793,14 +894,14 @@ private fun ApiKeyDialog(
     var apiKey by remember { mutableStateOf("") }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("OpenRouter APIキー") },
+        title = { Text(strings.apiKeyDialogTitle) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
                     text = if (maskedHint != null) {
-                        "現在: $maskedHint (Android Keystoreで暗号化保存)"
+                        strings.apiKeyCurrentHint(maskedHint)
                     } else {
-                        "sk-or-v1-... 形式のキーを入力してください。SQLiteには保存されず、Android Keystoreで暗号化されます。"
+                        strings.apiKeyInstruction
                     },
                     style = MaterialTheme.typography.bodySmall,
                 )
@@ -815,10 +916,10 @@ private fun ApiKeyDialog(
             }
         },
         dismissButton = {
-            OutlinedButton(onClick = onDismiss) { Text("キャンセル") }
+            OutlinedButton(onClick = onDismiss) { Text(strings.cancel) }
         },
         confirmButton = {
-            Button(onClick = { onSave(apiKey) }) { Text("保存") }
+            Button(onClick = { onSave(apiKey) }) { Text(strings.save) }
         },
     )
 }
@@ -826,15 +927,16 @@ private fun ApiKeyDialog(
 @Composable
 private fun ToolApprovalDialog(
     request: ToolApprovalRequest,
+    strings: AppStrings,
     onDecision: (Boolean) -> Unit,
 ) {
     AlertDialog(
         onDismissRequest = { onDecision(false) },
-        title = { Text("ツール実行の確認") },
+        title = { Text(strings.toolApprovalTitle) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
-                    text = "スキル「${request.skillId}」が以下のツール実行を要求しています:",
+                    text = strings.toolApprovalMessage(request.skillId),
                     style = MaterialTheme.typography.bodySmall,
                 )
                 Text(
@@ -850,17 +952,17 @@ private fun ToolApprovalDialog(
             }
         },
         dismissButton = {
-            OutlinedButton(onClick = { onDecision(false) }) { Text("拒否") }
+            OutlinedButton(onClick = { onDecision(false) }) { Text(strings.deny) }
         },
         confirmButton = {
-            Button(onClick = { onDecision(true) }) { Text("許可して実行") }
+            Button(onClick = { onDecision(true) }) { Text(strings.allowAndRun) }
         },
     )
 }
 
-private fun formatWebSearchLabel(config: WebSearchConfig): String {
+private fun formatWebSearchLabel(config: WebSearchConfig, strings: AppStrings): String {
     return when (config.mode) {
-        WebSearchMode.DISABLED -> "Web検索: OFF"
+        WebSearchMode.DISABLED -> strings.webSearchChipOff
         WebSearchMode.OPEN_ROUTER_SERVER -> {
             val eng = when (config.engine) {
                 WebSearchEngine.AUTO -> "Auto"
@@ -869,19 +971,23 @@ private fun formatWebSearchLabel(config: WebSearchConfig): String {
                 WebSearchEngine.PERPLEXITY -> "Perplexity"
                 WebSearchEngine.PARALLEL -> "Parallel"
             }
-            "Web検索: OR ($eng)"
+            strings.webSearchChipOpenRouter(eng)
         }
-        WebSearchMode.CLIENT_DUCK_DUCK_GO -> "Web検索: DDG"
+        WebSearchMode.CLIENT_DUCK_DUCK_GO -> strings.webSearchChipDdg
     }
 }
 
-private fun formatCompatibilityIssue(issue: CompatibilityIssue): String {
+private fun formatCompatibilityIssue(issue: CompatibilityIssue, strings: AppStrings): String {
     return when (issue) {
         is CompatibilityIssue.ModelLacksToolSupport ->
-            "「${issue.modelId}」はクライアントTool Calling非対応のため、スキル「${issue.skillName}」はプロンプト指示のみ適用されます。"
+            strings.compatibilityModelLacksTools(issue.modelId, issue.skillName)
         is CompatibilityIssue.ClientWebSearchRequiresToolSupport ->
-            "「${issue.modelId}」ではローカルDDG検索を実行できません。OpenRouter検索モードへの切替を推奨します。"
+            strings.compatibilityClientWebSearchRequiresTools(issue.modelId)
         is CompatibilityIssue.ContextWindowBelowSkillRecommendation ->
-            "「${issue.modelId}」のコンテキスト長 (${issue.modelContextLength}) がスキル推奨値 (${issue.recommendedMinContext}) を下回っています。"
+            strings.compatibilityContextBelowSkill(
+                modelId = issue.modelId,
+                currentCtx = issue.modelContextLength.toInt(),
+                recommendedCtx = issue.recommendedMinContext.toInt(),
+            )
     }
 }

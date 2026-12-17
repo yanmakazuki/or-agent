@@ -5,9 +5,11 @@
 
     <application
         android:allowBackup="false"
-        android:label="OR Agent"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher"
+        android:label="OpenRouter"
         android:supportsRtl="true"
-        android:theme="@android:style/Theme.Material.Light.NoActionBar">
+        android:theme="@style/Theme.OrAgent">
         <activity
             android:name=".MainActivity"
             android:exported="true"

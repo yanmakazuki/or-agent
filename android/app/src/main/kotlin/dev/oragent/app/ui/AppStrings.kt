@@ -1,0 +1,414 @@
+package dev.oragent.app.ui
+
+enum class AppLanguage { SYSTEM, JAPANESE, ENGLISH }
+
+enum class ThemeMode { SYSTEM, LIGHT, DARK }
+
+interface AppStrings {
+    val untitledChat: String
+
+    // Drawer & top bar
+    val newChat: String
+    val delete: String
+    val history: String
+    val noModelSelected: String
+    val keyConfigured: String
+    val keyNotSet: String
+    fun apiKeyLabel(maskedHint: String?): String
+    val settings: String
+    val language: String
+    val theme: String
+    val languageSystem: String
+    val languageJapanese: String
+    val languageEnglish: String
+    val themeSystem: String
+    val themeLight: String
+    val themeDark: String
+
+    // Banners
+    val missingApiKeyBanner: String
+    val setupAction: String
+    val dismissAction: String
+    fun compatibilityModelLacksTools(modelId: String, skillName: String): String
+    fun compatibilityClientWebSearchRequiresTools(modelId: String): String
+    fun compatibilityContextBelowSkill(modelId: String, currentCtx: Int, recommendedCtx: Int): String
+
+    // Placeholder
+    val placeholderTitle: String
+    val placeholderBody: String
+    val chooseModel: String
+    val manageSkills: String
+
+    // Composer
+    val webSearchOff: String
+    val webSearchOpenRouterAuto: String
+    val webSearchOpenRouterExa: String
+    val webSearchOpenRouterNative: String
+    val webSearchOpenRouterPerplexity: String
+    val webSearchLocalDdg: String
+    val webSearchChipOff: String
+    fun webSearchChipOpenRouter(engine: String): String
+    val webSearchChipDdg: String
+    fun skillsActive(count: Int): String
+    val selectSkills: String
+    val messagePlaceholder: String
+    val send: String
+    val stop: String
+
+    // Messages
+    val generatingResponse: String
+    val reasoningExpanded: String
+    val reasoningCollapsed: String
+    val toolStatusRunning: String
+    val toolStatusAwaitingApproval: String
+    val toolStatusSucceeded: String
+    val toolStatusDenied: String
+    val toolStatusFailed: String
+    val argsLabel: String
+    val resultLabel: String
+    val sourcesLabel: String
+    fun usageSummary(totalTokens: Int, webSearches: Int): String
+
+    // API key dialog
+    val apiKeyDialogTitle: String
+    fun apiKeyCurrentHint(masked: String): String
+    val apiKeyInstruction: String
+    val cancel: String
+    val save: String
+
+    // Tool approval
+    val toolApprovalTitle: String
+    fun toolApprovalMessage(skillId: String): String
+    val deny: String
+    val allowAndRun: String
+
+    // Model picker
+    fun selectModelTitle(count: Int): String
+    val refresh: String
+    val loading: String
+    val modelSearchPlaceholder: String
+    val filterPinned: String
+    val filterTools: String
+    val filterReasoning: String
+    val filterVision: String
+    val autoOrFree: String
+
+    // Skills
+    val skillsTitle: String
+    val addSkillMd: String
+    val skillsSubtitle: String
+    val bundledBadge: String
+    val customBadge: String
+    val viewDetails: String
+    val skillInstructionsLabel: String
+    val noInstructions: String
+    fun boundToolsLabel(count: Int): String
+    val close: String
+    val importSkillTitle: String
+    val importSkillHint: String
+    val importConfirm: String
+    val defaultSkillTemplate: String
+
+    // Errors
+    val errMissingApiKey: String
+    val errInvalidApiKey: String
+    fun errModelNotFound(modelId: String): String
+    fun errSkillNotFound(skillId: String): String
+    fun errConversationNotFound(conversationId: String): String
+    fun errInvalidSkillFormat(reason: String): String
+    fun errIncompatibleSkillTools(modelId: String, skillId: String): String
+    fun errMaxToolRounds(maxRounds: Int): String
+    fun errApi(status: Int, detail: String): String
+    fun errNetwork(reason: String): String
+    fun errStorage(reason: String): String
+    fun errHostBridge(reason: String): String
+    val errUnknown: String
+    val apiKeyInvalidCharsMessage: String
+}
+
+object JapaneseStrings : AppStrings {
+    override val untitledChat = "新しいチャット"
+
+    override val newChat = "＋ 新規"
+    override val delete = "削除"
+    override val history = "≡ 履歴"
+    override val noModelSelected = "モデル未選択"
+    override val keyConfigured = "Key✓"
+    override val keyNotSet = "Key未設定"
+    override fun apiKeyLabel(maskedHint: String?) =
+        if (maskedHint != null) "APIキー設定 ($maskedHint)" else "OpenRouter APIキーを設定"
+    override val settings = "設定"
+    override val language = "言語"
+    override val theme = "テーマ"
+    override val languageSystem = "システム"
+    override val languageJapanese = "日本語"
+    override val languageEnglish = "English"
+    override val themeSystem = "システム"
+    override val themeLight = "ライト"
+    override val themeDark = "ダーク"
+
+    override val missingApiKeyBanner =
+        "OpenRouterのAPIキーが未設定です。タップしてAndroid Keystoreに保存してください。"
+    override val setupAction = "設定する"
+    override val dismissAction = "閉じる"
+    override fun compatibilityModelLacksTools(modelId: String, skillName: String) =
+        "「$modelId」はクライアントTool Calling非対応のため、スキル「$skillName」はプロンプト指示のみ適用されます。"
+    override fun compatibilityClientWebSearchRequiresTools(modelId: String) =
+        "「$modelId」ではローカルDDG検索を実行できません。OpenRouter検索モードへの切替を推奨します。"
+    override fun compatibilityContextBelowSkill(modelId: String, currentCtx: Int, recommendedCtx: Int) =
+        "「$modelId」のコンテキスト長 ($currentCtx) がスキル推奨値 ($recommendedCtx) を下回っています。"
+
+    override val placeholderTitle = "OpenRouter + スキル対応チャット"
+    override val placeholderBody =
+        "上部のモデルバーからモデルを切り替え、下部のチップからWeb検索やSKILL.mdを有効化できます。"
+    override val chooseModel = "モデルを選ぶ"
+    override val manageSkills = "スキルを設定"
+
+    override val webSearchOff = "Web検索: OFF"
+    override val webSearchOpenRouterAuto = "OpenRouter検索 (Auto / 推奨)"
+    override val webSearchOpenRouterExa = "OpenRouter検索 (Exa)"
+    override val webSearchOpenRouterNative = "OpenRouter検索 (Native Provider)"
+    override val webSearchOpenRouterPerplexity = "OpenRouter検索 (Perplexity)"
+    override val webSearchLocalDdg = "ローカル検索 (DuckDuckGo / 追加料金なし)"
+    override val webSearchChipOff = "Web検索: OFF"
+    override fun webSearchChipOpenRouter(engine: String) = "Web検索: OR ($engine)"
+    override val webSearchChipDdg = "Web検索: DDG"
+    override fun skillsActive(count: Int) = "スキル ($count) 有効"
+    override val selectSkills = "スキルを選択"
+    override val messagePlaceholder = "メッセージを入力…"
+    override val send = "送信"
+    override val stop = "停止"
+
+    override val generatingResponse = "応答を生成中…"
+    override val reasoningExpanded = "▼ 思考過程 (Reasoning)"
+    override val reasoningCollapsed = "▶ 思考過程を表示"
+    override val toolStatusRunning = "実行中…"
+    override val toolStatusAwaitingApproval = "承認待ち"
+    override val toolStatusSucceeded = "完了"
+    override val toolStatusDenied = "拒否"
+    override val toolStatusFailed = "エラー"
+    override val argsLabel = "Args:"
+    override val resultLabel = "Result:"
+    override val sourcesLabel = "参照元:"
+    override fun usageSummary(totalTokens: Int, webSearches: Int) =
+        if (webSearches > 0) "$totalTokens tok · Web検索 ${webSearches}回" else "$totalTokens tok"
+
+    override val apiKeyDialogTitle = "OpenRouter APIキー"
+    override fun apiKeyCurrentHint(masked: String) =
+        "現在: $masked (Android Keystoreで暗号化保存)"
+    override val apiKeyInstruction =
+        "sk-or-v1-... 形式のキーを入力してください。SQLiteには保存されず、Android Keystoreで暗号化されます。"
+    override val cancel = "キャンセル"
+    override val save = "保存"
+
+    override val toolApprovalTitle = "ツール実行の確認"
+    override fun toolApprovalMessage(skillId: String) =
+        "スキル「$skillId」が以下のツール実行を要求しています:"
+    override val deny = "拒否"
+    override val allowAndRun = "許可して実行"
+
+    override fun selectModelTitle(count: Int) = "モデルを選択 ($count)"
+    override val refresh = "更新"
+    override val loading = "取得中…"
+    override val modelSearchPlaceholder = "モデル名・IDで検索 (例: claude, gemini, deepseek)"
+    override val filterPinned = "★ ピン留め"
+    override val filterTools = "Tools対応"
+    override val filterReasoning = "Reasoning"
+    override val filterVision = "Vision"
+    override val autoOrFree = "Auto/Free"
+
+    override val skillsTitle = "スキル管理"
+    override val addSkillMd = "＋ SKILL.md 追加"
+    override val skillsSubtitle = "有効にしたスキルのシステム指示とツール定義が現在のチャットに適用されます。"
+    override val bundledBadge = "同梱"
+    override val customBadge = "カスタム"
+    override val viewDetails = "詳細を見る"
+    override val skillInstructionsLabel = "システム指示:"
+    override val noInstructions = "(指示本文なし)"
+    override fun boundToolsLabel(count: Int) = "バインド済みツール ($count):"
+    override val close = "閉じる"
+    override val importSkillTitle = "SKILL.md をインポート"
+    override val importSkillHint =
+        "YAMLフロントマター (id, name, tools) とMarkdown指示本文を入力してください。"
+    override val importConfirm = "登録して有効化"
+    override val defaultSkillTemplate = """
+---
+id: custom-assistant
+name: カスタム調査スキル
+description: Web検索を使って要点を3行でまとめるスキル
+tools:
+  - name: openrouter_web_search
+    description: OpenRouterのWeb検索を実行します
+    approval: AlwaysAllow
+    kind:
+      type: open_router_server_web_search
+      engine: Auto
+      max_results: 5
+---
+回答は結論を先に3行で述べ、その後に根拠URLを列挙してください。
+""".trimIndent()
+
+    override val errMissingApiKey =
+        "OpenRouter APIキーが設定されていません。右上の「Key」から保存してください。"
+    override val errInvalidApiKey =
+        "OpenRouter APIキーに使用できない文字が含まれています。半角英数字のみで再入力してください。"
+    override fun errModelNotFound(modelId: String) = "モデルが見つかりません: $modelId"
+    override fun errSkillNotFound(skillId: String) = "スキルが見つかりません: $skillId"
+    override fun errConversationNotFound(conversationId: String) = "会話が見つかりません: $conversationId"
+    override fun errInvalidSkillFormat(reason: String) = "SKILL.mdの形式が不正です: $reason"
+    override fun errIncompatibleSkillTools(modelId: String, skillId: String) =
+        "モデル「$modelId」はスキル「$skillId」のツール呼び出しに対応していません。"
+    override fun errMaxToolRounds(maxRounds: Int) =
+        "ツール呼び出しの上限回数 ($maxRounds 回) に達したため中断しました。"
+    override fun errApi(status: Int, detail: String) = "OpenRouter APIエラー (HTTP $status): $detail"
+    override fun errNetwork(reason: String) = "通信エラー: $reason"
+    override fun errStorage(reason: String) = "ストレージエラー: $reason"
+    override fun errHostBridge(reason: String) = "Android連携エラー: $reason"
+    override val errUnknown = "不明なエラーが発生しました"
+    override val apiKeyInvalidCharsMessage =
+        "APIキーに使用できない文字が含まれています。半角英数字のみで入力してください。"
+}
+
+object EnglishStrings : AppStrings {
+    override val untitledChat = "New Chat"
+
+    override val newChat = "＋ New"
+    override val delete = "Delete"
+    override val history = "≡ History"
+    override val noModelSelected = "No model selected"
+    override val keyConfigured = "Key✓"
+    override val keyNotSet = "No Key"
+    override fun apiKeyLabel(maskedHint: String?) =
+        if (maskedHint != null) "API key ($maskedHint)" else "Set OpenRouter API key"
+    override val settings = "Settings"
+    override val language = "Language"
+    override val theme = "Theme"
+    override val languageSystem = "System"
+    override val languageJapanese = "日本語"
+    override val languageEnglish = "English"
+    override val themeSystem = "System"
+    override val themeLight = "Light"
+    override val themeDark = "Dark"
+
+    override val missingApiKeyBanner =
+        "OpenRouter API key is not set. Tap to save it securely in Android Keystore."
+    override val setupAction = "Set up"
+    override val dismissAction = "Dismiss"
+    override fun compatibilityModelLacksTools(modelId: String, skillName: String) =
+        "\"$modelId\" does not support client tool calling, so skill \"$skillName\" will apply its prompt instructions only."
+    override fun compatibilityClientWebSearchRequiresTools(modelId: String) =
+        "\"$modelId\" cannot run local DuckDuckGo search. Switching to OpenRouter web search is recommended."
+    override fun compatibilityContextBelowSkill(modelId: String, currentCtx: Int, recommendedCtx: Int) =
+        "\"$modelId\" context length ($currentCtx) is below the skill's recommended minimum ($recommendedCtx)."
+
+    override val placeholderTitle = "OpenRouter Chat with Skills"
+    override val placeholderBody =
+        "Switch models from the top bar, and enable web search or SKILL.md tools from the chips below."
+    override val chooseModel = "Choose Model"
+    override val manageSkills = "Manage Skills"
+
+    override val webSearchOff = "Web search: OFF"
+    override val webSearchOpenRouterAuto = "OpenRouter Search (Auto / recommended)"
+    override val webSearchOpenRouterExa = "OpenRouter Search (Exa)"
+    override val webSearchOpenRouterNative = "OpenRouter Search (Native Provider)"
+    override val webSearchOpenRouterPerplexity = "OpenRouter Search (Perplexity)"
+    override val webSearchLocalDdg = "Local Search (DuckDuckGo / no extra fee)"
+    override val webSearchChipOff = "Web search: OFF"
+    override fun webSearchChipOpenRouter(engine: String) = "Web search: OR ($engine)"
+    override val webSearchChipDdg = "Web search: DDG"
+    override fun skillsActive(count: Int) = "Skills ($count) active"
+    override val selectSkills = "Select skills"
+    override val messagePlaceholder = "Type a message…"
+    override val send = "Send"
+    override val stop = "Stop"
+
+    override val generatingResponse = "Generating response…"
+    override val reasoningExpanded = "▼ Reasoning"
+    override val reasoningCollapsed = "▶ Show reasoning"
+    override val toolStatusRunning = "Running…"
+    override val toolStatusAwaitingApproval = "Awaiting approval"
+    override val toolStatusSucceeded = "Done"
+    override val toolStatusDenied = "Denied"
+    override val toolStatusFailed = "Error"
+    override val argsLabel = "Args:"
+    override val resultLabel = "Result:"
+    override val sourcesLabel = "Sources:"
+    override fun usageSummary(totalTokens: Int, webSearches: Int) =
+        if (webSearches > 0) "$totalTokens tok · Web search ×$webSearches" else "$totalTokens tok"
+
+    override val apiKeyDialogTitle = "OpenRouter API Key"
+    override fun apiKeyCurrentHint(masked: String) =
+        "Current: $masked (encrypted with Android Keystore)"
+    override val apiKeyInstruction =
+        "Enter a key starting with sk-or-v1-.... It is encrypted via Android Keystore and never stored in SQLite."
+    override val cancel = "Cancel"
+    override val save = "Save"
+
+    override val toolApprovalTitle = "Confirm tool execution"
+    override fun toolApprovalMessage(skillId: String) =
+        "Skill \"$skillId\" requests to run the following tool:"
+    override val deny = "Deny"
+    override val allowAndRun = "Allow & Run"
+
+    override fun selectModelTitle(count: Int) = "Select Model ($count)"
+    override val refresh = "Refresh"
+    override val loading = "Loading…"
+    override val modelSearchPlaceholder = "Search by model name or ID (e.g. claude, gemini, deepseek)"
+    override val filterPinned = "★ Pinned"
+    override val filterTools = "Tools"
+    override val filterReasoning = "Reasoning"
+    override val filterVision = "Vision"
+    override val autoOrFree = "Auto/Free"
+
+    override val skillsTitle = "Skills"
+    override val addSkillMd = "＋ Add SKILL.md"
+    override val skillsSubtitle =
+        "Enabled skills apply their system instructions and tool definitions to the current chat."
+    override val bundledBadge = "Bundled"
+    override val customBadge = "Custom"
+    override val viewDetails = "Details"
+    override val skillInstructionsLabel = "System instructions:"
+    override val noInstructions = "(No instructions)"
+    override fun boundToolsLabel(count: Int) = "Tools ($count):"
+    override val close = "Close"
+    override val importSkillTitle = "Import SKILL.md"
+    override val importSkillHint =
+        "Enter YAML frontmatter (id, name, tools) and the Markdown instructions body."
+    override val importConfirm = "Save & Enable"
+    override val defaultSkillTemplate = """
+---
+id: custom-assistant
+name: Custom Research Skill
+description: Summarize key points in three lines using web search
+tools:
+  - name: openrouter_web_search
+    description: Run OpenRouter web search
+    approval: AlwaysAllow
+    kind:
+      type: open_router_server_web_search
+      engine: Auto
+      max_results: 5
+---
+State the conclusion first in three lines, then list the source URLs.
+""".trimIndent()
+
+    override val errMissingApiKey =
+        "OpenRouter API key is not configured. Save it from \"Key\" in the top right."
+    override val errInvalidApiKey =
+        "OpenRouter API key contains unsupported characters. Re-enter it using printable ASCII characters only."
+    override fun errModelNotFound(modelId: String) = "Model not found: $modelId"
+    override fun errSkillNotFound(skillId: String) = "Skill not found: $skillId"
+    override fun errConversationNotFound(conversationId: String) = "Conversation not found: $conversationId"
+    override fun errInvalidSkillFormat(reason: String) = "Invalid SKILL.md format: $reason"
+    override fun errIncompatibleSkillTools(modelId: String, skillId: String) =
+        "Model \"$modelId\" does not support tool calling required by skill \"$skillId\"."
+    override fun errMaxToolRounds(maxRounds: Int) =
+        "Stopped because the tool call limit ($maxRounds rounds) was reached."
+    override fun errApi(status: Int, detail: String) = "OpenRouter API error (HTTP $status): $detail"
+    override fun errNetwork(reason: String) = "Network error: $reason"
+    override fun errStorage(reason: String) = "Storage error: $reason"
+    override fun errHostBridge(reason: String) = "Android bridge error: $reason"
+    override val errUnknown = "An unknown error occurred"
+    override val apiKeyInvalidCharsMessage =
+        "API key contains unsupported characters. Use printable ASCII characters only."
+}

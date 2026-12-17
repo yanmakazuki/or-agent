@@ -152,7 +152,7 @@ impl OrEngine {
 
     /// Refresh the local SQLite model catalog from OpenRouter `/api/v1/models`.
     pub fn refresh_models(&self) -> CoreResult<Vec<ModelSpec>> {
-        let api_key = self.secrets.get_openrouter_api_key()?;
+        let api_key = self.read_optional_api_key()?;
         let fetched = self
             .runtime
             .block_on(self.client.fetch_models(api_key.as_deref()))?;
@@ -290,9 +290,7 @@ impl OrEngine {
         observer: Arc<dyn TurnObserver>,
     ) -> CoreResult<Arc<ActiveTurn>> {
         let api_key = self
-            .secrets
-            .get_openrouter_api_key()?
-            .filter(|k| !k.trim().is_empty())
+            .read_optional_api_key()?
             .ok_or(CoreError::MissingApiKey)?;
 
         let meta = self.storage.load_conversation_meta(&conversation_id)?;
@@ -329,6 +327,20 @@ impl OrEngine {
 }
 
 impl OrEngine {
+    fn read_optional_api_key(&self) -> CoreResult<Option<String>> {
+        let Some(raw) = self.secrets.get_openrouter_api_key()? else {
+            return Ok(None);
+        };
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return Ok(None);
+        }
+        if !trimmed.bytes().all(|b| (0x21..=0x7E).contains(&b)) {
+            return Err(CoreError::InvalidApiKey);
+        }
+        Ok(Some(trimmed.to_owned()))
+    }
+
     fn build_conversation_detail(
         &self,
         summary: ConversationSummary,
@@ -398,6 +410,31 @@ mod tests {
             _arguments_json: String,
         ) -> Result<String, CoreError> {
             Ok(format!("host:{capability}:ok"))
+        }
+    }
+
+    struct NoopObserver;
+    impl TurnObserver for NoopObserver {
+        fn on_event(&self, _event: TurnEvent) {}
+    }
+
+    #[test]
+    fn invalid_api_key_is_rejected_at_boundary() {
+        let engine = OrEngine::new(
+            EngineConfig::in_memory(),
+            Arc::new(StaticSecretStore(Some("sk-or-v1-日本語".into()))),
+            Arc::new(MockHostTools),
+        )
+        .expect("engine init");
+
+        assert!(matches!(engine.refresh_models(), Err(CoreError::InvalidApiKey)));
+
+        let conv = engine
+            .create_conversation("google/gemini-2.5-flash".into(), vec![])
+            .expect("create conversation");
+        match engine.start_turn(conv.id, "hi".into(), Arc::new(NoopObserver)) {
+            Err(CoreError::InvalidApiKey) => {}
+            other => panic!("expected InvalidApiKey, got {:?}", other.is_ok()),
         }
     }
 

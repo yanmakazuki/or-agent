@@ -7,6 +7,9 @@ pub enum CoreError {
     #[error("OpenRouter API key is not configured")]
     MissingApiKey,
 
+    #[error("OpenRouter API key contains unsupported characters; use printable ASCII characters only")]
+    InvalidApiKey,
+
     #[error("Model not found: {model_id}")]
     ModelNotFound { model_id: String },
 

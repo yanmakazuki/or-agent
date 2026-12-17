@@ -270,7 +270,7 @@ impl OpenRouterClient {
                     usage: None,
                 });
             }
-            res = send_fut => res.map_err(|e| CoreError::Network { reason: e.to_string() })?,
+            res = send_fut => res.map_err(|e| CoreError::Network { reason: format_reqwest_error(&e) })?,
         };
 
         let status = resp.status();
@@ -302,7 +302,7 @@ impl OpenRouterClient {
                 break;
             };
             let chunk = chunk_res.map_err(|e| CoreError::Network {
-                reason: e.to_string(),
+                reason: format_reqwest_error(&e),
             })?;
             line_buf.extend_from_slice(&chunk);
 
@@ -534,6 +534,16 @@ fn parse_wire_usage(v: &Value) -> Option<TurnUsage> {
         web_search_requests,
         total_cost_usd,
     })
+}
+
+fn format_reqwest_error(err: &reqwest::Error) -> String {
+    let mut parts = vec![err.to_string()];
+    let mut source = std::error::Error::source(err);
+    while let Some(cause) = source {
+        parts.push(cause.to_string());
+        source = cause.source();
+    }
+    parts.join(": ")
 }
 
 fn extract_api_error_detail(body: &str) -> String {

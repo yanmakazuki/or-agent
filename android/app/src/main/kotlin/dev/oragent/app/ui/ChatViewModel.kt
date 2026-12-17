@@ -32,6 +32,8 @@ import uniffi.or_core.UrlCitation
 import uniffi.or_core.WebSearchConfig
 
 data class ChatUiState(
+    val language: AppLanguage = AppLanguage.SYSTEM,
+    val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val hasApiKey: Boolean = false,
     val models: List<ModelSpec> = emptyList(),
     val modelFilter: ModelFilter = ModelFilter(
@@ -57,6 +59,7 @@ data class ChatUiState(
 
 class ChatViewModel(
     appContext: Context,
+    private val prefs: AppPreferences = AppPreferences(appContext),
     private val secretStore: KeystoreSecretStore = KeystoreSecretStore(appContext),
     hostTools: AndroidHostToolExecutor = AndroidHostToolExecutor(appContext),
 ) : ViewModel() {
@@ -76,8 +79,26 @@ class ChatViewModel(
 
     private var activeTurn: ActiveTurn? = null
 
-    private val _uiState = MutableStateFlow(ChatUiState(hasApiKey = secretStore.hasApiKey()))
+    private val _uiState = MutableStateFlow(
+        ChatUiState(
+            language = prefs.getLanguage(),
+            themeMode = prefs.getThemeMode(),
+            hasApiKey = secretStore.hasApiKey(),
+        )
+    )
     val uiState: StateFlow<ChatUiState> = _uiState.asStateFlow()
+
+    private fun strings(): AppStrings = resolveStrings(_uiState.value.language)
+
+    fun setLanguage(language: AppLanguage) {
+        prefs.setLanguage(language)
+        _uiState.update { it.copy(language = language, errorMessage = null) }
+    }
+
+    fun setThemeMode(mode: ThemeMode) {
+        prefs.setThemeMode(mode)
+        _uiState.update { it.copy(themeMode = mode) }
+    }
 
     init {
         viewModelScope.launch(Dispatchers.IO) {
@@ -103,7 +124,7 @@ class ChatViewModel(
                     )
                 }
             }.onFailure { err ->
-                _uiState.update { it.copy(errorMessage = err.message) }
+                _uiState.update { it.copy(errorMessage = err.displayMessage(strings())) }
             }
         }
     }
@@ -112,9 +133,15 @@ class ChatViewModel(
         _uiState.update { it.copy(errorMessage = null) }
     }
 
-    fun saveApiKey(apiKey: String) {
-        secretStore.saveOpenrouterApiKey(apiKey)
+    fun saveApiKey(apiKey: String): Boolean {
+        val trimmed = apiKey.trim()
+        if (trimmed.isNotEmpty() && trimmed.any { it.code !in 0x21..0x7E }) {
+            _uiState.update { it.copy(errorMessage = strings().apiKeyInvalidCharsMessage) }
+            return false
+        }
+        secretStore.saveOpenrouterApiKey(trimmed)
         _uiState.update { it.copy(hasApiKey = secretStore.hasApiKey(), errorMessage = null) }
+        return true
     }
 
     fun getMaskedApiKeyHint(): String? {
@@ -130,7 +157,7 @@ class ChatViewModel(
         viewModelScope.launch(Dispatchers.IO) {
             runCatching { engine.listModels(newFilter) }
                 .onSuccess { list -> _uiState.update { it.copy(models = list) } }
-                .onFailure { err -> _uiState.update { it.copy(errorMessage = err.message) } }
+                .onFailure { err -> _uiState.update { it.copy(errorMessage = err.displayMessage(strings())) } }
         }
     }
 
@@ -152,7 +179,7 @@ class ChatViewModel(
                 }
             }.onFailure { err ->
                 _uiState.update {
-                    it.copy(isRefreshingModels = false, errorMessage = err.message)
+                    it.copy(isRefreshingModels = false, errorMessage = err.displayMessage(strings()))
                 }
             }
         }
@@ -166,7 +193,7 @@ class ChatViewModel(
             }.onSuccess { updated ->
                 _uiState.update { it.copy(models = updated) }
             }.onFailure { err ->
-                _uiState.update { it.copy(errorMessage = err.message) }
+                _uiState.update { it.copy(errorMessage = err.displayMessage(strings())) }
             }
         }
     }
@@ -181,7 +208,7 @@ class ChatViewModel(
             }.onSuccess { (detail, convs) ->
                 _uiState.update { it.copy(conversation = detail, conversations = convs) }
             }.onFailure { err ->
-                _uiState.update { it.copy(errorMessage = err.message) }
+                _uiState.update { it.copy(errorMessage = err.displayMessage(strings())) }
             }
         }
     }
@@ -210,7 +237,7 @@ class ChatViewModel(
                     )
                 }
             }.onFailure { err ->
-                _uiState.update { it.copy(errorMessage = err.message) }
+                _uiState.update { it.copy(errorMessage = err.displayMessage(strings())) }
             }
         }
     }
@@ -232,7 +259,7 @@ class ChatViewModel(
                         )
                     }
                 }
-                .onFailure { err -> _uiState.update { it.copy(errorMessage = err.message) } }
+                .onFailure { err -> _uiState.update { it.copy(errorMessage = err.displayMessage(strings())) } }
         }
     }
 
@@ -260,7 +287,7 @@ class ChatViewModel(
                     )
                 }
             }.onFailure { err ->
-                _uiState.update { it.copy(errorMessage = err.message) }
+                _uiState.update { it.copy(errorMessage = err.displayMessage(strings())) }
             }
         }
     }
@@ -277,7 +304,7 @@ class ChatViewModel(
             }.onSuccess { (detail, convs) ->
                 _uiState.update { it.copy(conversation = detail, conversations = convs) }
             }.onFailure { err ->
-                _uiState.update { it.copy(errorMessage = err.message) }
+                _uiState.update { it.copy(errorMessage = err.displayMessage(strings())) }
             }
         }
     }
@@ -290,7 +317,7 @@ class ChatViewModel(
         viewModelScope.launch(Dispatchers.IO) {
             runCatching { engine.getSkill(skillId) }
                 .onSuccess { skill -> _uiState.update { it.copy(inspectedSkill = skill) } }
-                .onFailure { err -> _uiState.update { it.copy(errorMessage = err.message) } }
+                .onFailure { err -> _uiState.update { it.copy(errorMessage = err.displayMessage(strings())) } }
         }
     }
 
@@ -312,7 +339,7 @@ class ChatViewModel(
                 }
                 onImported()
             }.onFailure { err ->
-                _uiState.update { it.copy(errorMessage = err.message) }
+                _uiState.update { it.copy(errorMessage = err.displayMessage(strings())) }
             }
         }
     }
@@ -334,7 +361,7 @@ class ChatViewModel(
                     )
                 }
             }.onFailure { err ->
-                _uiState.update { it.copy(errorMessage = err.message) }
+                _uiState.update { it.copy(errorMessage = err.displayMessage(strings())) }
             }
         }
     }
@@ -349,7 +376,7 @@ class ChatViewModel(
             }.onSuccess { (detail, convs) ->
                 _uiState.update { it.copy(conversation = detail, conversations = convs) }
             }.onFailure { err ->
-                _uiState.update { it.copy(errorMessage = err.message) }
+                _uiState.update { it.copy(errorMessage = err.displayMessage(strings())) }
             }
         }
     }
@@ -392,7 +419,7 @@ class ChatViewModel(
                     _uiState.update { it.copy(conversation = detail) }
                 }
             }.onFailure { err ->
-                _uiState.update { it.copy(isGenerating = false, errorMessage = err.message) }
+                _uiState.update { it.copy(isGenerating = false, errorMessage = err.displayMessage(strings())) }
             }
         }
     }
@@ -479,7 +506,7 @@ class ChatViewModel(
                 it.copy(
                     pendingApproval = null,
                     isGenerating = false,
-                    errorMessage = event.error.message,
+                    errorMessage = event.error.displayMessage(strings()),
                 )
             }
         }

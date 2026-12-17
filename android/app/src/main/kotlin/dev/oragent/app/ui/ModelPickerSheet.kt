@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.material3.AssistChip
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -48,6 +47,7 @@ fun ModelPickerSheet(
     selectedModelId: String?,
     filter: ModelFilter,
     isRefreshing: Boolean,
+    strings: AppStrings,
     onFilterChange: (ModelFilter) -> Unit,
     onRefreshModels: () -> Unit,
     onTogglePinned: (String, Boolean) -> Unit,
@@ -69,13 +69,14 @@ fun ModelPickerSheet(
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "モデルを選択 (${models.size})",
+                    text = strings.selectModelTitle(models.size),
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f),
                 )
                 OutlinedButton(
                     onClick = onRefreshModels,
@@ -87,9 +88,9 @@ fun ModelPickerSheet(
                             strokeWidth = 2.dp,
                         )
                         Spacer(modifier = Modifier.size(8.dp))
-                        Text("取得中…")
+                        Text(strings.loading, maxLines = 1, softWrap = false)
                     } else {
-                        Text("OpenRouterから更新")
+                        Text(strings.refresh, maxLines = 1, softWrap = false)
                     }
                 }
             }
@@ -104,7 +105,7 @@ fun ModelPickerSheet(
                 },
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true,
-                placeholder = { Text("モデル名・IDで検索 (例: claude, gemini, deepseek)") },
+                placeholder = { Text(strings.modelSearchPlaceholder) },
             )
 
             Row(
@@ -117,22 +118,22 @@ fun ModelPickerSheet(
                 FilterChip(
                     selected = filter.pinnedOnly,
                     onClick = { onFilterChange(filter.copy(pinnedOnly = !filter.pinnedOnly)) },
-                    label = { Text("★ ピン留め") },
+                    label = { Text(strings.filterPinned, maxLines = 1, softWrap = false) },
                 )
                 FilterChip(
                     selected = filter.requireTools,
                     onClick = { onFilterChange(filter.copy(requireTools = !filter.requireTools)) },
-                    label = { Text("Tools対応") },
+                    label = { Text(strings.filterTools, maxLines = 1, softWrap = false) },
                 )
                 FilterChip(
                     selected = filter.requireReasoning,
                     onClick = { onFilterChange(filter.copy(requireReasoning = !filter.requireReasoning)) },
-                    label = { Text("Reasoning") },
+                    label = { Text(strings.filterReasoning, maxLines = 1, softWrap = false) },
                 )
                 FilterChip(
                     selected = filter.requireVision,
                     onClick = { onFilterChange(filter.copy(requireVision = !filter.requireVision)) },
-                    label = { Text("Vision") },
+                    label = { Text(strings.filterVision, maxLines = 1, softWrap = false) },
                 )
             }
 
@@ -180,23 +181,31 @@ fun ModelPickerSheet(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 Spacer(modifier = Modifier.height(4.dp))
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text(
-                                        text = "${model.contextLength / 1000u}K ctx · ${formatPrice(model)}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                    if (model.capabilities.supportsTools) {
-                                        CapabilityTag("Tools")
-                                    }
-                                    if (model.capabilities.supportsReasoning) {
-                                        CapabilityTag("Think")
-                                    }
-                                    if (model.capabilities.supportsVision) {
-                                        CapabilityTag("Vision")
+                                Text(
+                                    text = "${model.contextLength / 1000u}K ctx · ${formatPrice(model, strings)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                val hasAnyCapability = model.capabilities.supportsTools ||
+                                    model.capabilities.supportsReasoning ||
+                                    model.capabilities.supportsVision
+                                if (hasAnyCapability) {
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        if (model.capabilities.supportsTools) {
+                                            CapabilityTag("Tools")
+                                        }
+                                        if (model.capabilities.supportsReasoning) {
+                                            CapabilityTag("Think")
+                                        }
+                                        if (model.capabilities.supportsVision) {
+                                            CapabilityTag("Vision")
+                                        }
                                     }
                                 }
                             }
@@ -230,14 +239,16 @@ private fun CapabilityTag(text: String) {
         Text(
             text = text,
             style = MaterialTheme.typography.labelSmall,
+            maxLines = 1,
+            softWrap = false,
             modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
         )
     }
 }
 
-private fun formatPrice(model: ModelSpec): String {
+private fun formatPrice(model: ModelSpec, strings: AppStrings): String {
     val p = model.pricing.promptPerMillionUsd
     val c = model.pricing.completionPerMillionUsd
-    if (p == 0.0 && c == 0.0) return "Auto/Free"
+    if (p == 0.0 && c == 0.0) return strings.autoOrFree
     return String.format(Locale.US, "$%.2f/$%.2f /1M", p, c)
 }

@@ -43,29 +43,13 @@ import uniffi.or_core.Skill
 import uniffi.or_core.SkillSource
 import uniffi.or_core.SkillSummary
 
-private val DEFAULT_SKILL_TEMPLATE = """
----
-id: custom-assistant
-name: カスタム調査スキル
-description: Web検索を使って要点を3行でまとめるスキル
-tools:
-  - name: openrouter_web_search
-    description: OpenRouterのWeb検索を実行します
-    approval: AlwaysAllow
-    kind:
-      type: open_router_server_web_search
-      engine: Auto
-      max_results: 5
----
-回答は結論を先に3行で述べ、その後に根拠URLを列挙してください。
-""".trimIndent()
-
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun SkillSheet(
     skills: List<SkillSummary>,
     activeSkillIds: List<String>,
     inspectedSkill: Skill?,
+    strings: AppStrings,
     onToggleSkill: (String, Boolean) -> Unit,
     onInspectSkill: (String?) -> Unit,
     onImportSkill: (String, () -> Unit) -> Unit,
@@ -91,18 +75,18 @@ fun SkillSheet(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "スキル管理",
+                    text = strings.skillsTitle,
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.SemiBold,
                 )
                 Button(onClick = { showImportDialog = true }) {
-                    Text("＋ SKILL.md 追加")
+                    Text(strings.addSkillMd, maxLines = 1, softWrap = false)
                 }
             }
 
             Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = "有効にしたスキルのシステム指示とツール定義が現在のチャットに適用されます。",
+                text = strings.skillsSubtitle,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -136,8 +120,14 @@ fun SkillSheet(
                                             shape = MaterialTheme.shapes.extraSmall,
                                         ) {
                                             Text(
-                                                text = if (skill.source == SkillSource.BUNDLED) "同梱" else "カスタム",
+                                                text = if (skill.source == SkillSource.BUNDLED) {
+                                                    strings.bundledBadge
+                                                } else {
+                                                    strings.customBadge
+                                                },
                                                 style = MaterialTheme.typography.labelSmall,
+                                                maxLines = 1,
+                                                softWrap = false,
                                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                                             )
                                         }
@@ -181,11 +171,11 @@ fun SkillSheet(
                                 horizontalArrangement = Arrangement.End,
                             ) {
                                 TextButton(onClick = { onInspectSkill(skill.id) }) {
-                                    Text("詳細を見る")
+                                    Text(strings.viewDetails)
                                 }
                                 if (skill.source != SkillSource.BUNDLED) {
                                     TextButton(onClick = { onDeleteSkill(skill.id) }) {
-                                        Text("削除", color = MaterialTheme.colorScheme.error)
+                                        Text(strings.delete, color = MaterialTheme.colorScheme.error)
                                     }
                                 }
                             }
@@ -198,6 +188,7 @@ fun SkillSheet(
 
     if (showImportDialog) {
         SkillImportDialog(
+            strings = strings,
             onConfirm = { markdown ->
                 onImportSkill(markdown) { showImportDialog = false }
             },
@@ -215,18 +206,18 @@ fun SkillSheet(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
-                        text = "システム指示:",
+                        text = strings.skillInstructionsLabel,
                         style = MaterialTheme.typography.labelLarge,
                     )
                     Text(
-                        text = inspectedSkill.instructionsMarkdown.ifBlank { "(指示本文なし)" },
+                        text = inspectedSkill.instructionsMarkdown.ifBlank { strings.noInstructions },
                         style = MaterialTheme.typography.bodySmall,
                         fontFamily = FontFamily.Monospace,
                     )
                     if (inspectedSkill.tools.isNotEmpty()) {
                         HorizontalDivider()
                         Text(
-                            text = "バインド済みツール (${inspectedSkill.tools.size}):",
+                            text = strings.boundToolsLabel(inspectedSkill.tools.size),
                             style = MaterialTheme.typography.labelLarge,
                         )
                         inspectedSkill.tools.forEach { t ->
@@ -240,7 +231,7 @@ fun SkillSheet(
             },
             confirmButton = {
                 TextButton(onClick = { onInspectSkill(null) }) {
-                    Text("閉じる")
+                    Text(strings.close)
                 }
             },
         )
@@ -249,17 +240,18 @@ fun SkillSheet(
 
 @Composable
 private fun SkillImportDialog(
+    strings: AppStrings,
     onConfirm: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    var markdown by remember { mutableStateOf(DEFAULT_SKILL_TEMPLATE) }
+    var markdown by remember(strings) { mutableStateOf(strings.defaultSkillTemplate) }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("SKILL.md をインポート") },
+        title = { Text(strings.importSkillTitle) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    text = "YAMLフロントマター (id, name, tools) とMarkdown指示本文を入力してください。",
+                    text = strings.importSkillHint,
                     style = MaterialTheme.typography.bodySmall,
                 )
                 OutlinedTextField(
@@ -274,12 +266,12 @@ private fun SkillImportDialog(
         },
         dismissButton = {
             OutlinedButton(onClick = onDismiss) {
-                Text("キャンセル")
+                Text(strings.cancel)
             }
         },
         confirmButton = {
             Button(onClick = { onConfirm(markdown) }) {
-                Text("登録して有効化")
+                Text(strings.importConfirm)
             }
         },
     )

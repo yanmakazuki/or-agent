@@ -1,6 +1,8 @@
-# or-agent
+# or-agent (Android app name: OpenRouter)
 
-OpenRouter対応のAndroidクライアント。モデル選択・スキル（`SKILL.md` + Tool Callingループ）・SQLite永続化をRust（`crates/or-core`）で実装し、UniFFI経由でJetpack Compose（`android/`）から呼び出す構成です。
+OpenRouter対応のAndroidクライアント。モデル選択・スキル（`SKILL.md` + Tool Callingループ）・Web検索・SQLite永続化をRust（`crates/or-core`）で実装し、UniFFI経由でJetpack Compose（`android/`）から呼び出す構成です。
+
+UIは日本語 / English の切替（初期値はシステム言語追従）と、システム / ライト / ダークテーマの切替に対応しています（ナビゲーションドロワーの「設定」から変更可能）。
 
 ## ディレクトリ構成
 
