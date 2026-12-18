@@ -144,13 +144,13 @@ or-agent/
    - **OpenRouter Server Tool (`openrouter:web_search`)**: 会話ごとのWeb検索トグル（`WebSearchMode::OpenRouterServer`、エンジン `Auto` / `Native` / `Exa` / `Perplexity` / `Parallel` 選択可）またはスキル側の宣言で有効化できる。非推奨となった旧 `plugins: [{ id: "web" }]` ではなく最新の `tools: [{ "type": "openrouter:web_search" }]` Server Tool 仕様を使用し、レスポンスの `annotations`（`url_citation`）を `UrlCitation` として抽出・UI表示する。OpenRouter側で実行されるため、クライアントTool Calling非対応のモデルでも動作する。
    - **`Builtin` (Rust純粋実装)**: `WebSearch`（DuckDuckGo HTML検索による追加課金なしのローカル実行モード `WebSearchMode::ClientDuckDuckGo` でも利用）、`WebFetch`（URL本文抽出）、`CurrentTime`。
    - **`HttpEndpoint`**: `SKILL.md`フロントマターで宣言できるカスタムHTTP/Webhookツール（URLテンプレート、メソッド、JSON Schema引数）。
-   - **`HostBridge`**: `HostToolExecutor`トレイト経由でAndroid側に委譲するツール（クリップボード参照・書き込みなど）。
+   - **`HostBridge`**: `HostToolExecutor`トレイト経由でAndroid側に委譲するツール（将来のOS固有連携向け拡張点）。
    すべてのクライアント実行ツールは`ApprovalPolicy`（`AlwaysAllow` / `ConfirmEachTime`）を持ち、副作用のあるツール実行前にUI確認を挟める。また`max_tool_rounds`上限により無限ループによるOpenRouterクレジット消費を構造的に防ぐ。
 5. **機密情報の非永続化境界とOAuth 2.0 (PKCE)**:
    OpenRouterのAPIキー、Google Workspace OAuthトークン（`access_token` / `refresh_token`）、名前付きBearerトークンはSQLiteに一切保存せず、汎用 `SecretStore` トレイト経由でAndroid Keystore（`EncryptedSharedPreferences`）に暗号化保存する。Google OAuth 2.0はRustコア内のローカルループバック（`127.0.0.1:<port>` + PKCE `S256`）で認可コードを受け取り、有効期限切れ時は `HttpEndpoint` 実行直前に自動リフレッシュする。
 6. **チャットからのスキル自己管理とGoogle Calendarの2経路対応**:
    - エージェントには組み込みメタツール（`skill_catalog`, `skill_install`, `skill_set_enabled`）を公開する。`skill_install` はYAML/JSON Schemaを事前検証した上で必ずユーザー確認（`ConfirmEachTime` + スキル要約プレビュー）を要求し、承認後は同一ターンの次ラウンドから新スキルのツールを動的に有効化する。
-   - Googleカレンダーは、(a) OAuth設定不要で端末同期済みカレンダーを即座に読み書きできる Android `CalendarContract` ブリッジ（`google-calendar-android`）と、(b) Gmail・Drive・Tasksと同様にOAuth 2.0 Bearerトークンで直接REST APIを叩く `HttpEndpoint`（`google-workspace-*`）の両方を提供する。
+   - Google Calendar と Google Drive は、OAuth 2.0 (PKCE) で取得・自動更新したBearerトークンを `HttpEndpoint` に注入してREST APIを直接呼び出すテンプレート（`google-workspace-calendar`, `google-workspace-drive`）を提供する。
 
 ## Synthesis decision
 

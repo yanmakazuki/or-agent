@@ -18,8 +18,8 @@ use crate::agent::runner::{PendingApprovals, TurnContext, run_agent_turn};
 use crate::domain::conversation::{ConversationDetail, ConversationSummary, TurnObserver};
 use crate::domain::model::{ModelFilter, ModelSpec, ToolFallbackPolicy, check_compatibility};
 use crate::domain::skill::{
-    Skill, SkillSource, SkillSummary, SkillTemplateInfo, bundled_skill_documents,
-    installable_skill_templates, parse_skill_markdown,
+    REMOVED_SKILL_IDS, Skill, SkillSource, SkillSummary, SkillTemplateInfo,
+    bundled_skill_documents, installable_skill_templates, parse_skill_markdown,
 };
 use crate::domain::tool::{ApprovalDecision, HostToolExecutor, WebSearchConfig};
 use crate::error::{CoreError, CoreResult};
@@ -390,6 +390,7 @@ impl OrEngine {
             })?;
 
         let storage = Arc::new(Storage::open(&config.db_path)?);
+        storage.purge_skills(REMOVED_SKILL_IDS)?;
         for raw_skill in bundled_skill_documents() {
             let parsed = parse_skill_markdown(raw_skill, SkillSource::Bundled)?;
             storage.upsert_skill(&parsed)?;
@@ -526,13 +527,8 @@ mod tests {
         fn execute_host_tool(
             &self,
             capability: String,
-            arguments_json: String,
+            _arguments_json: String,
         ) -> Result<String, CoreError> {
-            if capability == "calendar.list_events" {
-                return Ok(format!(
-                    r#"{{"events":[{{"title":"製品リリース定例","start":"2026-12-18T15:00:00+09:00"}}],"args":{arguments_json}}}"#
-                ));
-            }
             Ok(format!("host:{capability}:ok"))
         }
     }
@@ -572,14 +568,18 @@ mod tests {
         .expect("engine init");
 
         let skills = engine.list_skills().expect("list skills");
-        assert!(skills.len() >= 3);
+        assert_eq!(skills.len(), 1);
+        assert_eq!(skills[0].id, "web-research");
+        assert!(!skills.iter().any(|s| s.id == "code-review" || s.id == "clipboard-assistant"));
+
         let templates = engine.list_skill_templates();
-        assert_eq!(templates.len(), 5);
-        assert!(templates.iter().any(|t| t.id == "google-calendar-android"));
+        assert_eq!(templates.len(), 2);
         assert!(templates.iter().any(|t| t.id == "google-workspace-calendar"));
-        assert!(templates.iter().any(|t| t.id == "google-workspace-gmail"));
         assert!(templates.iter().any(|t| t.id == "google-workspace-drive"));
-        assert!(templates.iter().any(|t| t.id == "google-workspace-tasks"));
+        assert!(!templates.iter().any(|t| matches!(
+            t.id.as_str(),
+            "google-calendar-android" | "google-workspace-gmail" | "google-workspace-tasks"
+        )));
 
         let conv = engine
             .create_conversation(
@@ -610,26 +610,93 @@ mod tests {
     }
 
     #[test]
-    fn chat_driven_skill_install_and_immediate_calendar_use_in_same_turn() {
-        // Verifies the full flow requested by the user:
+    fn removed_preset_skills_are_purged_on_startup() {
+        let db_path = std::env::temp_dir().join(format!("or-agent-purge-{}.db", uuid::Uuid::new_v4()));
+        let db_path_str = db_path.to_string_lossy().into_owned();
+
+        let mut cfg = EngineConfig::in_memory();
+        cfg.db_path = db_path_str.clone();
+        let engine1 = OrEngine::new(
+            cfg,
+            MemorySecretStore::with_openrouter_key(Some("sk-or-test")),
+            Arc::new(MockHostTools),
+        )
+        .unwrap();
+        let legacy_skill = "---\nid: google-calendar-android\nname: Legacy Calendar\ndescription: legacy\n---\nLegacy body";
+        engine1.import_skill_markdown(legacy_skill.into()).unwrap();
+        let legacy_conv = engine1
+            .create_conversation(
+                "anthropic/claude-sonnet-4.5".into(),
+                vec!["google-calendar-android".into()],
+            )
+            .unwrap();
+        drop(engine1);
+
+        let mut cfg2 = EngineConfig::in_memory();
+        cfg2.db_path = db_path_str.clone();
+        let engine2 = OrEngine::new(
+            cfg2,
+            MemorySecretStore::with_openrouter_key(Some("sk-or-test")),
+            Arc::new(MockHostTools),
+        )
+        .unwrap();
+
+        let skills = engine2.list_skills().unwrap();
+        assert!(skills.iter().all(|s| s.id != "google-calendar-android"));
+        let conv = engine2.get_conversation(legacy_conv.id).unwrap();
+        assert!(conv.active_skill_ids.is_empty());
+
+        drop(engine2);
+        let _ = std::fs::remove_file(&db_path);
+    }
+
+    #[test]
+    fn chat_driven_skill_install_and_immediate_authenticated_tool_use_in_same_turn() {
         // Round 0: Conversation starts with ZERO active skills. Model calls `skill_install`
-        //          with `template_id: "google-calendar-android"`.
-        //          User observer receives `ToolApprovalNeeded` with skill summary and approves!
-        // Round 1: Without starting a new turn, `calendar_list_events` is now dynamically
-        //          advertised to OpenRouter! Model calls `calendar_list_events`.
-        // Round 2: Model receives the calendar event from `HostToolExecutor` and answers!
+        //          with custom `skill_markdown` (Google Calendar REST API skill pointed at local mock).
+        //          User approves `skill_install`.
+        // Round 1: Without starting a new turn, `gcal_api_list_events` is dynamically advertised
+        //          with the refreshed system prompt. Executor injects the stored Google OAuth Bearer
+        //          token and sends GET with query params to the mock Google Calendar API.
+        // Round 2: Model receives the event JSON and returns final answer.
         let rt = Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
             .build()
             .unwrap();
-        let (addr, server_handle, captured_bodies) = rt.block_on(async {
+
+        let (or_addr, server_handle, captured_bodies) = rt.block_on(async {
+            // Mock Google Calendar REST API listener
+            let api_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let api_addr = api_listener.local_addr().unwrap();
+            let api_seen = Arc::new(Mutex::new(String::new()));
+            let api_seen_clone = Arc::clone(&api_seen);
+            let api_handle = tokio::spawn(async move {
+                let (mut socket, _) = api_listener.accept().await.unwrap();
+                let mut buf = [0u8; 4096];
+                let n = socket.read(&mut buf).await.unwrap();
+                *api_seen_clone.lock().unwrap() = String::from_utf8_lossy(&buf[..n]).into_owned();
+                let body = r#"{"items":[{"summary":"製品リリース定例","start":{"dateTime":"2026-12-18T15:00:00+09:00"}}]}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                socket.write_all(resp.as_bytes()).await.unwrap();
+            });
+            let api_url = format!("http://{api_addr}/calendar/v3/calendars/primary/events");
+
+            let skill_md = format!(
+                "---\nid: google-workspace-calendar\nname: Google Calendar API (OAuth)\ndescription: Google Calendar REST API v3\ntools:\n  - name: gcal_api_list_events\n    description: List calendar events\n    parameters_json_schema: |\n      {{\"type\":\"object\",\"properties\":{{\"timeMin\":{{\"type\":\"string\"}},\"singleEvents\":{{\"type\":\"boolean\"}},\"orderBy\":{{\"type\":\"string\"}}}},\"required\":[\"timeMin\"]}}\n    approval: AlwaysAllow\n    kind:\n      type: http_endpoint\n      config:\n        method: Get\n        url_template: {api_url}\n        auth:\n          type: google_oauth\n          scopes:\n            - https://www.googleapis.com/auth/calendar.readonly\n---\nAlways use singleEvents=true and orderBy=startTime.\n"
+            );
+
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
             let call_count = Arc::new(AtomicUsize::new(0));
             let captured: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
             let captured_clone = Arc::clone(&captured);
 
+            let skill_md_for_server = skill_md.clone();
             let handle = tokio::spawn(async move {
                 for _ in 0..3 {
                     let (mut socket, _) = listener.accept().await.unwrap();
@@ -637,20 +704,39 @@ mod tests {
                     captured_clone.lock().unwrap().push(body);
 
                     let round = call_count.fetch_add(1, Ordering::SeqCst);
-                    let sse_body = match round {
-                        0 => concat!(
-                            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_inst\",\"function\":{\"name\":\"skill_install\",\"arguments\":\"{\\\"template_id\\\":\\\"google-calendar-android\\\"}\"}}]}}]}\n\n",
-                            "data: [DONE]\n\n"
-                        ),
-                        1 => concat!(
-                            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_cal\",\"function\":{\"name\":\"calendar_list_events\",\"arguments\":\"{\\\"start_iso\\\":\\\"2026-12-18T00:00:00+09:00\\\",\\\"end_iso\\\":\\\"2026-12-18T23:59:59+09:00\\\"}\"}}]}}]}\n\n",
-                            "data: [DONE]\n\n"
-                        ),
-                        _ => concat!(
-                            "data: {\"choices\":[{\"delta\":{\"content\":\"Googleカレンダースキルを導入し、15:00の『製品リリース定例』を確認しました。\"}}]}\n\n",
-                            "data: [DONE]\n\n"
-                        ),
+                    let delta = match round {
+                        0 => serde_json::json!({
+                            "tool_calls": [{
+                                "index": 0,
+                                "id": "call_inst",
+                                "function": {
+                                    "name": "skill_install",
+                                    "arguments": serde_json::json!({
+                                        "skill_markdown": skill_md_for_server
+                                    }).to_string()
+                                }
+                            }]
+                        }),
+                        1 => serde_json::json!({
+                            "tool_calls": [{
+                                "index": 0,
+                                "id": "call_cal",
+                                "function": {
+                                    "name": "gcal_api_list_events",
+                                    "arguments": serde_json::json!({
+                                        "timeMin": "2026-12-18T00:00:00+09:00",
+                                        "singleEvents": true,
+                                        "orderBy": "startTime"
+                                    }).to_string()
+                                }
+                            }]
+                        }),
+                        _ => serde_json::json!({
+                            "content": "Googleカレンダースキルを導入し、15:00の『製品リリース定例』を確認しました。"
+                        }),
                     };
+                    let chunk = serde_json::json!({ "choices": [{ "delta": delta }] });
+                    let sse_body = format!("data: {}\n\ndata: [DONE]\n\n", chunk);
 
                     let http_resp = format!(
                         "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -659,18 +745,27 @@ mod tests {
                     );
                     socket.write_all(http_resp.as_bytes()).await.unwrap();
                 }
+                let _ = api_handle.await;
+                api_seen.lock().unwrap().clone()
             });
             (addr, handle, captured)
         });
 
         let mut cfg = EngineConfig::in_memory();
-        cfg.base_url = Some(format!("http://{addr}"));
+        cfg.base_url = Some(format!("http://{or_addr}"));
         let engine = OrEngine::new(
             cfg,
             MemorySecretStore::with_openrouter_key(Some("sk-or-test")),
             Arc::new(MockHostTools),
         )
         .unwrap();
+        engine
+            .save_google_manual_token(
+                "ya29.chat_install_token".into(),
+                None,
+                vec!["https://www.googleapis.com/auth/calendar.readonly".into()],
+            )
+            .unwrap();
 
         // Start with NO active skills!
         let conv = engine
@@ -714,35 +809,42 @@ mod tests {
             )
             .unwrap();
 
-        // Receive approval prompt for `skill_install` and verify summary contains tool list
         let req = approval_rx
             .recv_timeout(std::time::Duration::from_secs(5))
             .expect("should prompt user to approve skill_install");
         assert_eq!(req.tool_name, "skill_install");
-        assert!(
-            req.summary
-                .as_deref()
-                .unwrap_or("")
-                .contains("calendar_list_events")
-        );
+        let summary = req.summary.as_deref().unwrap_or("");
+        assert!(summary.contains("gcal_api_list_events"));
+        assert!(summary.contains("google_oauth"));
         assert!(active_turn.resolve_approval(req.call_id, ApprovalDecision::AllowOnce));
 
         done_rx
             .recv_timeout(std::time::Duration::from_secs(5))
             .expect("turn should complete");
-        rt.block_on(server_handle).unwrap();
+        let raw_api_request = rt.block_on(server_handle).unwrap();
 
         let bodies = captured_bodies.lock().unwrap();
         assert_eq!(bodies.len(), 3);
-        // Round 0 did NOT have calendar_list_events yet; Round 1 DID have it!
-        assert!(!bodies[0].contains("\"name\":\"calendar_list_events\""));
-        assert!(bodies[1].contains("\"name\":\"calendar_list_events\""));
+        // Round 0 did NOT have gcal_api_list_events yet; Round 1 DID have it + system prompt!
+        assert!(!bodies[0].contains("\"name\":\"gcal_api_list_events\""));
+        assert!(bodies[1].contains("\"name\":\"gcal_api_list_events\""));
+        assert!(bodies[1].contains("Always use singleEvents=true"));
         assert!(bodies[2].contains("製品リリース定例"));
+
+        // Verify real authenticated REST call to Google Calendar mock
+        assert!(raw_api_request.contains("GET /calendar/v3/calendars/primary/events?"));
+        assert!(raw_api_request.contains("singleEvents=true"));
+        assert!(raw_api_request.contains("orderBy=startTime"));
+        assert!(
+            raw_api_request
+                .to_lowercase()
+                .contains("authorization: bearer ya29.chat_install_token")
+        );
 
         let updated_conv = engine.get_conversation(conv.id).unwrap();
         assert_eq!(
             updated_conv.active_skill_ids,
-            vec!["google-calendar-android".to_owned()]
+            vec!["google-workspace-calendar".to_owned()]
         );
         assert!(
             updated_conv.messages[1]

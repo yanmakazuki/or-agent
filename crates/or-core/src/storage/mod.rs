@@ -459,6 +459,17 @@ impl Storage {
         })
     }
 
+    /// Removes preset skills by ID (ignoring IDs that are not installed) and prunes them from conversations.
+    pub(crate) fn purge_skills(&self, skill_ids: &[&str]) -> CoreResult<()> {
+        for skill_id in skill_ids {
+            match self.delete_skill(skill_id) {
+                Ok(()) | Err(CoreError::SkillNotFound { .. }) => {}
+                Err(err) => return Err(err),
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn list_conversations(&self) -> CoreResult<Vec<ConversationSummary>> {
         let conn = self.lock_conn()?;
         let mut stmt = conn

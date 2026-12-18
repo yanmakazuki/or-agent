@@ -118,21 +118,23 @@ impl Skill {
 
 /// Bundled default skills embedded into the binary and seeded idempotently on startup.
 pub fn bundled_skill_documents() -> &'static [&'static str] {
-    &[
-        include_str!("../../../../skills/web-research/SKILL.md"),
-        include_str!("../../../../skills/code-review/SKILL.md"),
-        include_str!("../../../../skills/clipboard-assistant/SKILL.md"),
-    ]
+    &[include_str!("../../../../skills/web-research/SKILL.md")]
 }
 
-/// On-demand installable skill templates (Google Calendar Android bridge + Google Workspace OAuth APIs).
+/// Removed preset skill IDs that should be purged from existing installs on startup.
+pub const REMOVED_SKILL_IDS: &[&str] = &[
+    "code-review",
+    "clipboard-assistant",
+    "google-calendar-android",
+    "google-workspace-gmail",
+    "google-workspace-tasks",
+];
+
+/// On-demand installable skill templates (Google Calendar / Google Drive OAuth APIs).
 pub fn installable_skill_templates() -> Vec<SkillTemplateInfo> {
     let raw_templates = [
-        include_str!("../../../../skills/templates/google-calendar-android/SKILL.md"),
         include_str!("../../../../skills/templates/google-workspace-calendar/SKILL.md"),
-        include_str!("../../../../skills/templates/google-workspace-gmail/SKILL.md"),
         include_str!("../../../../skills/templates/google-workspace-drive/SKILL.md"),
-        include_str!("../../../../skills/templates/google-workspace-tasks/SKILL.md"),
     ];
 
     raw_templates

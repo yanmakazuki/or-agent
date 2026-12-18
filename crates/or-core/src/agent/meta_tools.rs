@@ -15,8 +15,8 @@ pub(crate) const TOOL_SKILL_SET_ENABLED: &str = "skill_set_enabled";
 
 /// Concise base system guidance teaching the model how to inspect, install, or author skills from chat.
 pub(crate) const SKILL_MANAGER_SYSTEM_GUIDANCE: &str = "\
-You can manage skills for this app when the user asks to install, create, or enable a skill (such as Google Calendar or Google Workspace):
-- Call `skill_catalog` first to inspect installed skills, ready-made templates (`google-calendar-android` requires no OAuth setup and uses the phone's synced Google Calendar; `google-workspace-calendar`, `google-workspace-gmail`, `google-workspace-drive`, `google-workspace-tasks` use Google OAuth REST APIs), and Google OAuth connection status.
+You can manage skills for this app when the user asks to install, create, or enable a skill (such as Google Calendar or Google Drive):
+- Call `skill_catalog` first to inspect installed skills, ready-made templates (`google-workspace-calendar` and `google-workspace-drive` use Google OAuth REST APIs), and Google OAuth connection status.
 - Call `skill_install` with `template_id` when a matching template exists, or pass a complete `skill_markdown` (`---` YAML frontmatter + Markdown instructions) to create a new custom skill.
 - Once the user approves `skill_install` or `skill_set_enabled`, the skill's tools become immediately callable in your very next step within the same turn.";
 
@@ -45,7 +45,7 @@ pub(crate) fn meta_tool_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: TOOL_SKILL_INSTALL.to_owned(),
-            description: "Install a skill from a built-in template (`template_id`, e.g. 'google-calendar-android', 'google-workspace-calendar', 'google-workspace-gmail', 'google-workspace-drive', 'google-workspace-tasks') OR from a custom SKILL.md document (`skill_markdown`), and optionally enable it in the current conversation. Always requires user confirmation.".to_owned(),
+            description: "Install a skill from a built-in template (`template_id`, e.g. 'google-workspace-calendar', 'google-workspace-drive') OR from a custom SKILL.md document (`skill_markdown`), and optionally enable it in the current conversation. Always requires user confirmation.".to_owned(),
             parameters_json_schema: json!({
                 "type": "object",
                 "properties": {
@@ -139,15 +139,7 @@ pub(crate) fn execute_skill_catalog(
             "has_client_config": oauth_status.has_client_config,
             "is_connected": oauth_status.is_connected,
             "granted_scopes": oauth_status.granted_scopes,
-        },
-        "android_host_capabilities": [
-            "clipboard.read",
-            "clipboard.write",
-            "calendar.list_calendars",
-            "calendar.list_events",
-            "calendar.create_event",
-            "calendar.delete_event"
-        ]
+        }
     })
     .to_string())
 }

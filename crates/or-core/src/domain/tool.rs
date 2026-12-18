@@ -143,7 +143,7 @@ pub enum ToolKind {
     },
     /// Declarative HTTP webhook / REST endpoint defined in `SKILL.md` frontmatter.
     HttpEndpoint { config: HttpToolConfig },
-    /// Delegated to Android Kotlin layer via `HostToolExecutor` (clipboard, calendar, etc.).
+    /// Delegated to Android Kotlin layer via `HostToolExecutor` for custom OS integrations.
     HostBridge { capability: String },
 }
 

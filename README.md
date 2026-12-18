@@ -9,9 +9,7 @@ UIは日本語 / English の切替（初期値はシステム言語追従）と�
 - **モデル選択**: OpenRouterのモデルカタログ取得・キャッシュ、キーワード検索、`★ピン留め` / `Tools対応` / `Reasoning` / `Vision` フィルタ、スキル要件との互換性診断
 - **チャットからのスキル導入・自己管理**:
   - チャット上で「Googleカレンダーのスキルをインストールして今週の予定を教えて」のように指示すると、エージェントが `skill_catalog` / `skill_install` メタツールを呼び出し、ユーザー確認ダイアログでの承認後、**同一ターン内でそのまま新しいスキルのツールを実行**できます
-- **Google Calendar / Google Workspace 2経路対応**:
-  1. **端末同期カレンダー (`google-calendar-android`)**: OAuth設定不要。Androidの `CalendarContract` 経由で端末に同期済みのGoogleカレンダーの予定取得・追加・削除を実行します
-  2. **Google Workspace REST API (`google-workspace-calendar`, `gmail`, `drive`, `tasks`)**: Rustコア内蔵のローカルループバック OAuth 2.0 (PKCE `S256`) 認可と `refresh_token` 自動更新により、Google APIを直接呼び出します（トークンはAndroid Keystoreで暗号化保存）
+- **Google Calendar / Google Drive 連携 (`google-workspace-calendar`, `google-workspace-drive`)**: Rustコア内蔵のローカルループバック OAuth 2.0 (PKCE `S256`) 認可と `refresh_token` 自動更新により、Google APIを直接呼び出します（トークンはAndroid Keystoreで暗号化保存）
 - **Web検索**: OpenRouterの `openrouter:web_search` Server Tool（`Auto` / `Exa` / `Native` / `Perplexity`）と、追加料金なしのローカルDuckDuckGo検索を切り替え可能
 
 ## ディレクトリ構成
@@ -19,7 +17,7 @@ UIは日本語 / English の切替（初期値はシステム言語追従）と�
 - `crates/or-core/`: ドメインモデル、OpenRouter SSE通信、OAuth 2.0 PKCE管理、スキル自己管理・実行ループ、SQLite永続化、UniFFI公開境界
 - `crates/uniffi-bindgen/`: Kotlinバインディング生成CLI（グローバル導入不要）
 - `skills/`: 同梱デフォルトスキルと追加用テンプレート（`skills/templates/`）
-- `android/`: Jetpack Compose Androidアプリ（Keystore暗号化・`CalendarContract`・ランタイム権限ブリッジ含む）
+- `android/`: Jetpack Compose Androidアプリ（Keystore暗号化ブリッジ含む）
 - `scripts/build-rust-android.sh`: Android向け `.so` クロスビルド + Kotlinバインディング生成スクリプト
 - `docs/architecture.md`: アーキテクチャ設計書
 

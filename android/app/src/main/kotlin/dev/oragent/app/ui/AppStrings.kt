@@ -223,9 +223,9 @@ object JapaneseStrings : AppStrings {
 
     override val workspaceDialogTitle = "Google Workspace 連携"
     override val workspaceStatusConnected = "状態: OAuthトークン連携済み (Keystore暗号化保存)"
-    override val workspaceStatusNotConnected = "状態: 未連携（端末同期カレンダーはOAuth不要で利用可能）"
+    override val workspaceStatusNotConnected = "状態: 未連携"
     override val workspaceHintBody =
-        "Gmail・Drive・Tasks 等のREST APIスキルを使う場合は、Google Cloud の Desktop OAuth Client ID を入力してPKCEログインするか、アクセストークンを保存してください。"
+        "Google Calendar や Google Drive のREST APIスキルを使う場合は、Google Cloud の Desktop OAuth Client ID を入力してPKCEログインするか、アクセストークンを保存してください。"
     override val workspaceClientIdLabel = "OAuth Client ID (.apps.googleusercontent.com)"
     override val workspaceClientSecretLabel = "Client Secret (任意)"
     override val workspaceSignInBrowser = "ブラウザでGoogleログイン (PKCE)"
@@ -386,9 +386,9 @@ object EnglishStrings : AppStrings {
 
     override val workspaceDialogTitle = "Google Workspace Integration"
     override val workspaceStatusConnected = "Status: OAuth connected (encrypted in Android Keystore)"
-    override val workspaceStatusNotConnected = "Status: Not connected (Device-synced Calendar works without OAuth)"
+    override val workspaceStatusNotConnected = "Status: Not connected"
     override val workspaceHintBody =
-        "To use Gmail, Drive, or Tasks REST API skills, enter a Google Cloud Desktop OAuth Client ID and sign in via PKCE, or paste an access token."
+        "To use Google Calendar or Google Drive REST API skills, enter a Google Cloud Desktop OAuth Client ID and sign in via PKCE, or paste an access token."
     override val workspaceClientIdLabel = "OAuth Client ID (.apps.googleusercontent.com)"
     override val workspaceClientSecretLabel = "Client Secret (optional)"
     override val workspaceSignInBrowser = "Sign in with Google (PKCE)"

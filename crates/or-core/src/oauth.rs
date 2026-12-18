@@ -25,9 +25,7 @@ pub const DEFAULT_GOOGLE_TOKEN_URL: &str = "https://oauth2.googleapis.com/token"
 pub fn default_workspace_scopes() -> Vec<String> {
     vec![
         "https://www.googleapis.com/auth/calendar".to_owned(),
-        "https://www.googleapis.com/auth/gmail.readonly".to_owned(),
         "https://www.googleapis.com/auth/drive.readonly".to_owned(),
-        "https://www.googleapis.com/auth/tasks".to_owned(),
     ]
 }
 
@@ -433,7 +431,7 @@ impl OAuthManager {
         let _guard = self.refresh_lock.lock().await;
         let tokens = self.load_tokens()?.ok_or_else(|| CoreError::AuthRequired {
             provider: "Google Workspace".to_owned(),
-            detail: "Google Workspace OAuth is not connected yet. Open the navigation drawer -> Google Workspace to sign in (or use `google-calendar-android` for local Android calendar access).".to_owned(),
+            detail: "Google Workspace OAuth is not connected yet. Open the navigation drawer -> Google Workspace Auth to sign in.".to_owned(),
         })?;
 
         let now = Utc::now().timestamp();
