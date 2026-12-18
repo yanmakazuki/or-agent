@@ -4,7 +4,6 @@ import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
-import dev.oragent.app.bridge.AndroidHostToolExecutor
 import dev.oragent.app.bridge.KeystoreSecretStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -13,6 +12,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.Locale
+import java.util.concurrent.atomic.AtomicLong
 import uniffi.or_core.ActiveTurn
 import uniffi.or_core.ApprovalDecision
 import uniffi.or_core.ConversationDetail
@@ -35,6 +36,14 @@ import uniffi.or_core.TurnObserver
 import uniffi.or_core.UrlCitation
 import uniffi.or_core.WebSearchConfig
 
+data class StreamingTurnState(
+    val text: String = "",
+    val reasoning: String = "",
+    val toolCalls: List<ToolCallRecord> = emptyList(),
+    val citations: List<UrlCitation> = emptyList(),
+    val pendingApproval: ToolApprovalRequest? = null,
+)
+
 data class ChatUiState(
     val language: AppLanguage = AppLanguage.SYSTEM,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
@@ -55,20 +64,16 @@ data class ChatUiState(
     val inspectedSkill: Skill? = null,
     val conversations: List<ConversationSummary> = emptyList(),
     val conversation: ConversationDetail? = null,
-    val streamingText: String = "",
-    val streamingReasoning: String = "",
-    val streamingToolCalls: List<ToolCallRecord> = emptyList(),
-    val streamingCitations: List<UrlCitation> = emptyList(),
-    val pendingApproval: ToolApprovalRequest? = null,
-    val isGenerating: Boolean = false,
+    val streaming: StreamingTurnState? = null,
     val errorMessage: String? = null,
-)
+) {
+    val isGenerating: Boolean get() = streaming != null
+}
 
 class ChatViewModel(
     appContext: Context,
     private val prefs: AppPreferences = AppPreferences(appContext),
     private val secretStore: KeystoreSecretStore = KeystoreSecretStore(appContext),
-    hostTools: AndroidHostToolExecutor = AndroidHostToolExecutor(appContext),
 ) : ViewModel() {
 
     private val engine: OrEngine = OrEngine(
@@ -81,10 +86,11 @@ class ChatViewModel(
             toolFallbackPolicy = ToolFallbackPolicy.PROMPT_ONLY_WITH_WARNING,
         ),
         secretStore = secretStore,
-        hostTools = hostTools,
     )
 
     private var activeTurn: ActiveTurn? = null
+    private val turnGeneration = AtomicLong(0L)
+    private var systemLanguageCode: String = Locale.getDefault().language
 
     private val _uiState = MutableStateFlow(
         ChatUiState(
@@ -95,11 +101,39 @@ class ChatViewModel(
     )
     val uiState: StateFlow<ChatUiState> = _uiState.asStateFlow()
 
-    private fun strings(): AppStrings = resolveStrings(_uiState.value.language)
+    private fun strings(): AppStrings = resolveStrings(_uiState.value.language, systemLanguageCode)
+
+    fun syncSystemLanguage(languageCode: String) {
+        systemLanguageCode = languageCode
+    }
+
+    private fun cancelActiveTurn() {
+        turnGeneration.incrementAndGet()
+        activeTurn?.cancel()
+        activeTurn = null
+    }
+
+    private fun <T> launchCore(
+        block: suspend () -> T,
+        onSuccess: (T) -> Unit,
+        onFailure: ((Throwable) -> Unit)? = null,
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { block() }
+                .onSuccess(onSuccess)
+                .onFailure { err ->
+                    if (onFailure != null) {
+                        onFailure(err)
+                    } else {
+                        _uiState.update { it.copy(errorMessage = err.displayMessage(strings())) }
+                    }
+                }
+        }
+    }
 
     init {
-        viewModelScope.launch(Dispatchers.IO) {
-            runCatching {
+        launchCore(
+            block = {
                 val filter = _uiState.value.modelFilter
                 val models = engine.listModels(filter)
                 val skills = engine.listSkills()
@@ -124,10 +158,9 @@ class ChatViewModel(
                         conversation = detail,
                     )
                 }
-            }.onFailure { err ->
-                _uiState.update { it.copy(errorMessage = err.displayMessage(strings())) }
-            }
-        }
+            },
+            onSuccess = { },
+        )
     }
 
     fun setLanguage(language: AppLanguage) {
@@ -168,8 +201,8 @@ class ChatViewModel(
         clientSecret: String?,
         onOpenBrowserUrl: (String) -> Unit,
     ) {
-        viewModelScope.launch(Dispatchers.IO) {
-            runCatching {
+        launchCore(
+            block = {
                 if (clientId.isNotBlank()) {
                     engine.saveGoogleOauthClient(
                         GoogleOAuthClientConfig(
@@ -190,69 +223,76 @@ class ChatViewModel(
                     onOpenBrowserUrl(start.authorizationUrl)
                 }
                 engine.awaitGoogleOauthCompletion()
-            }.onSuccess { updatedStatus ->
+            },
+            onSuccess = { updatedStatus ->
                 _uiState.update {
                     it.copy(
                         isOAuthSigningIn = false,
                         googleOAuthStatus = updatedStatus,
                     )
                 }
-            }.onFailure { err ->
+            },
+            onFailure = { err ->
                 _uiState.update {
                     it.copy(
                         isOAuthSigningIn = false,
                         errorMessage = err.displayMessage(strings()),
                     )
                 }
-            }
-        }
+            },
+        )
+    }
+
+    fun cancelGoogleOAuth() {
+        _uiState.update { it.copy(isOAuthSigningIn = false) }
+        launchCore(
+            block = { engine.cancelGoogleOauthFlow() },
+            onSuccess = { },
+        )
     }
 
     fun saveGoogleManualToken(accessToken: String) {
-        viewModelScope.launch(Dispatchers.IO) {
-            runCatching {
-                engine.saveGoogleManualToken(accessToken, null, emptyList())
-            }.onSuccess { status ->
+        launchCore(
+            block = { engine.saveGoogleManualToken(accessToken, null, emptyList()) },
+            onSuccess = { status ->
                 _uiState.update { it.copy(googleOAuthStatus = status, errorMessage = null) }
-            }.onFailure { err ->
-                _uiState.update { it.copy(errorMessage = err.displayMessage(strings())) }
-            }
-        }
+            },
+        )
     }
 
     fun disconnectGoogleOAuth() {
-        viewModelScope.launch(Dispatchers.IO) {
-            runCatching {
+        launchCore(
+            block = {
                 engine.disconnectGoogleOauth()
                 engine.getGoogleOauthStatus()
-            }.onSuccess { status ->
+            },
+            onSuccess = { status ->
                 _uiState.update { it.copy(googleOAuthStatus = status) }
-            }.onFailure { err ->
-                _uiState.update { it.copy(errorMessage = err.displayMessage(strings())) }
-            }
-        }
+            },
+        )
     }
 
     // --- Models ---
 
     fun updateModelFilter(newFilter: ModelFilter) {
         _uiState.update { it.copy(modelFilter = newFilter) }
-        viewModelScope.launch(Dispatchers.IO) {
-            runCatching { engine.listModels(newFilter) }
-                .onSuccess { list -> _uiState.update { it.copy(models = list) } }
-                .onFailure { err -> _uiState.update { it.copy(errorMessage = err.displayMessage(strings())) } }
-        }
+        launchCore(
+            block = { engine.listModels(newFilter) },
+            onSuccess = { list -> _uiState.update { it.copy(models = list) } },
+        )
     }
 
     fun refreshModelsFromOpenRouter() {
         _uiState.update { it.copy(isRefreshingModels = true, errorMessage = null) }
-        viewModelScope.launch(Dispatchers.IO) {
-            runCatching {
+        launchCore(
+            block = {
                 engine.refreshModels()
-                engine.listModels(_uiState.value.modelFilter)
-            }.onSuccess { filtered ->
+                val filtered = engine.listModels(_uiState.value.modelFilter)
                 val convId = _uiState.value.conversation?.id
                 val refreshedConv = convId?.let { runCatching { engine.getConversation(it) }.getOrNull() }
+                filtered to refreshedConv
+            },
+            onSuccess = { (filtered, refreshedConv) ->
                 _uiState.update {
                     it.copy(
                         models = filtered,
@@ -260,98 +300,88 @@ class ChatViewModel(
                         isRefreshingModels = false,
                     )
                 }
-            }.onFailure { err ->
+            },
+            onFailure = { err ->
                 _uiState.update {
                     it.copy(isRefreshingModels = false, errorMessage = err.displayMessage(strings()))
                 }
-            }
-        }
+            },
+        )
     }
 
     fun toggleModelPinned(modelId: String, pinned: Boolean) {
-        viewModelScope.launch(Dispatchers.IO) {
-            runCatching {
+        launchCore(
+            block = {
                 engine.setModelPinned(modelId, pinned)
                 engine.listModels(_uiState.value.modelFilter)
-            }.onSuccess { updated ->
-                _uiState.update { it.copy(models = updated) }
-            }.onFailure { err ->
-                _uiState.update { it.copy(errorMessage = err.displayMessage(strings())) }
-            }
-        }
+            },
+            onSuccess = { updated -> _uiState.update { it.copy(models = updated) } },
+        )
     }
 
     fun selectModel(modelId: String) {
         val convId = _uiState.value.conversation?.id ?: return
-        viewModelScope.launch(Dispatchers.IO) {
-            runCatching {
+        launchCore(
+            block = {
                 val detail = engine.setConversationModel(convId, modelId)
                 val convs = engine.listConversations()
                 detail to convs
-            }.onSuccess { (detail, convs) ->
+            },
+            onSuccess = { (detail, convs) ->
                 _uiState.update { it.copy(conversation = detail, conversations = convs) }
-            }.onFailure { err ->
-                _uiState.update { it.copy(errorMessage = err.displayMessage(strings())) }
-            }
-        }
+            },
+        )
     }
 
     // --- Conversations ---
 
     fun createNewConversation() {
-        activeTurn?.cancel()
+        cancelActiveTurn()
+        _uiState.update { it.copy(streaming = null) }
         val currentModel = _uiState.value.conversation?.modelId ?: "anthropic/claude-sonnet-4.5"
         val currentSkills = _uiState.value.conversation?.activeSkillIds.orEmpty()
-        viewModelScope.launch(Dispatchers.IO) {
-            runCatching {
+        launchCore(
+            block = {
                 val created = engine.createConversation(currentModel, currentSkills)
                 val convs = engine.listConversations()
                 created to convs
-            }.onSuccess { (created, convs) ->
+            },
+            onSuccess = { (created, convs) ->
                 _uiState.update {
                     it.copy(
                         conversation = created,
                         conversations = convs,
-                        streamingText = "",
-                        streamingReasoning = "",
-                        streamingToolCalls = emptyList(),
-                        streamingCitations = emptyList(),
-                        isGenerating = false,
+                        streaming = null,
                     )
                 }
-            }.onFailure { err ->
-                _uiState.update { it.copy(errorMessage = err.displayMessage(strings())) }
-            }
-        }
+            },
+        )
     }
 
     fun selectConversation(conversationId: String) {
         if (_uiState.value.conversation?.id == conversationId) return
-        activeTurn?.cancel()
-        viewModelScope.launch(Dispatchers.IO) {
-            runCatching { engine.getConversation(conversationId) }
-                .onSuccess { detail ->
-                    _uiState.update {
-                        it.copy(
-                            conversation = detail,
-                            streamingText = "",
-                            streamingReasoning = "",
-                            streamingToolCalls = emptyList(),
-                            streamingCitations = emptyList(),
-                            isGenerating = false,
-                        )
-                    }
+        cancelActiveTurn()
+        _uiState.update { it.copy(streaming = null) }
+        launchCore(
+            block = { engine.getConversation(conversationId) },
+            onSuccess = { detail ->
+                _uiState.update {
+                    it.copy(
+                        conversation = detail,
+                        streaming = null,
+                    )
                 }
-                .onFailure { err -> _uiState.update { it.copy(errorMessage = err.displayMessage(strings())) } }
-        }
+            },
+        )
     }
 
     fun deleteConversation(conversationId: String) {
         if (_uiState.value.conversation?.id == conversationId) {
-            activeTurn?.cancel()
+            cancelActiveTurn()
+            _uiState.update { it.copy(streaming = null) }
         }
-        viewModelScope.launch(Dispatchers.IO) {
-            runCatching {
+        launchCore(
+            block = {
                 engine.deleteConversation(conversationId)
                 val remaining = engine.listConversations()
                 val nextDetail = if (remaining.isNotEmpty()) {
@@ -361,35 +391,33 @@ class ChatViewModel(
                 }
                 val finalConvs = engine.listConversations()
                 nextDetail to finalConvs
-            }.onSuccess { (detail, convs) ->
+            },
+            onSuccess = { (detail, convs) ->
                 _uiState.update {
                     it.copy(
                         conversation = detail,
                         conversations = convs,
-                        isGenerating = false,
+                        streaming = null,
                     )
                 }
-            }.onFailure { err ->
-                _uiState.update { it.copy(errorMessage = err.displayMessage(strings())) }
-            }
-        }
+            },
+        )
     }
 
     // --- Skills & Templates & Web Search ---
 
     fun toggleSkill(skillId: String, enabled: Boolean) {
         val convId = _uiState.value.conversation?.id ?: return
-        viewModelScope.launch(Dispatchers.IO) {
-            runCatching {
+        launchCore(
+            block = {
                 val detail = engine.setSkillEnabled(convId, skillId, enabled)
                 val convs = engine.listConversations()
                 detail to convs
-            }.onSuccess { (detail, convs) ->
+            },
+            onSuccess = { (detail, convs) ->
                 _uiState.update { it.copy(conversation = detail, conversations = convs) }
-            }.onFailure { err ->
-                _uiState.update { it.copy(errorMessage = err.displayMessage(strings())) }
-            }
-        }
+            },
+        )
     }
 
     fun inspectSkill(skillId: String?) {
@@ -397,22 +425,22 @@ class ChatViewModel(
             _uiState.update { it.copy(inspectedSkill = null) }
             return
         }
-        viewModelScope.launch(Dispatchers.IO) {
-            runCatching { engine.getSkill(skillId) }
-                .onSuccess { skill -> _uiState.update { it.copy(inspectedSkill = skill) } }
-                .onFailure { err -> _uiState.update { it.copy(errorMessage = err.displayMessage(strings())) } }
-        }
+        launchCore(
+            block = { engine.getSkill(skillId) },
+            onSuccess = { skill -> _uiState.update { it.copy(inspectedSkill = skill) } },
+        )
     }
 
     fun importSkillMarkdown(rawMarkdown: String, onImported: () -> Unit = {}) {
-        viewModelScope.launch(Dispatchers.IO) {
-            runCatching {
+        launchCore(
+            block = {
                 val imported = engine.importSkillMarkdown(rawMarkdown)
                 val allSkills = engine.listSkills()
                 val convId = _uiState.value.conversation?.id
                 val updatedDetail = convId?.let { engine.setSkillEnabled(it, imported.id, true) }
                 allSkills to updatedDetail
-            }.onSuccess { (allSkills, updatedDetail) ->
+            },
+            onSuccess = { (allSkills, updatedDetail) ->
                 _uiState.update {
                     it.copy(
                         skills = allSkills,
@@ -421,21 +449,20 @@ class ChatViewModel(
                     )
                 }
                 onImported()
-            }.onFailure { err ->
-                _uiState.update { it.copy(errorMessage = err.displayMessage(strings())) }
-            }
-        }
+            },
+        )
     }
 
     fun deleteSkill(skillId: String) {
-        viewModelScope.launch(Dispatchers.IO) {
-            runCatching {
+        launchCore(
+            block = {
                 engine.deleteSkill(skillId)
                 val skills = engine.listSkills()
                 val convId = _uiState.value.conversation?.id
                 val refreshedConv = convId?.let { engine.getConversation(it) }
                 skills to refreshedConv
-            }.onSuccess { (skills, refreshedConv) ->
+            },
+            onSuccess = { (skills, refreshedConv) ->
                 _uiState.update {
                     it.copy(
                         skills = skills,
@@ -443,25 +470,22 @@ class ChatViewModel(
                         inspectedSkill = null,
                     )
                 }
-            }.onFailure { err ->
-                _uiState.update { it.copy(errorMessage = err.displayMessage(strings())) }
-            }
-        }
+            },
+        )
     }
 
     fun updateWebSearch(config: WebSearchConfig) {
         val convId = _uiState.value.conversation?.id ?: return
-        viewModelScope.launch(Dispatchers.IO) {
-            runCatching {
+        launchCore(
+            block = {
                 val detail = engine.setConversationWebSearch(convId, config)
                 val convs = engine.listConversations()
                 detail to convs
-            }.onSuccess { (detail, convs) ->
+            },
+            onSuccess = { (detail, convs) ->
                 _uiState.update { it.copy(conversation = detail, conversations = convs) }
-            }.onFailure { err ->
-                _uiState.update { it.copy(errorMessage = err.displayMessage(strings())) }
-            }
-        }
+            },
+        )
     }
 
     // --- Turn Streaming ---
@@ -471,56 +495,74 @@ class ChatViewModel(
         if (trimmed.isEmpty()) return
         val convId = _uiState.value.conversation?.id ?: return
 
-        activeTurn?.cancel()
+        cancelActiveTurn()
+        val turnId = turnGeneration.incrementAndGet()
         _uiState.update {
             it.copy(
-                streamingText = "",
-                streamingReasoning = "",
-                streamingToolCalls = emptyList(),
-                streamingCitations = emptyList(),
-                pendingApproval = null,
-                isGenerating = true,
+                streaming = StreamingTurnState(),
                 errorMessage = null,
             )
         }
 
-        viewModelScope.launch(Dispatchers.IO) {
-            runCatching {
+        launchCore(
+            block = {
                 engine.startTurn(
                     conversationId = convId,
                     userPrompt = trimmed,
                     observer = object : TurnObserver {
                         override fun onEvent(event: TurnEvent) {
-                            handleTurnEvent(convId, event)
+                            handleTurnEvent(turnId, convId, event)
                         }
                     },
                 )
-            }.onSuccess { turn ->
+            },
+            onSuccess = { turn ->
+                if (turnId != turnGeneration.get()) {
+                    runCatching { turn.cancel() }
+                    return@launchCore
+                }
                 activeTurn = turn
                 runCatching { engine.getConversation(convId) }.onSuccess { detail ->
-                    _uiState.update { it.copy(conversation = detail) }
+                    if (turnId == turnGeneration.get() && _uiState.value.conversation?.id == convId) {
+                        _uiState.update { it.copy(conversation = detail) }
+                    }
                 }
-            }.onFailure { err ->
-                _uiState.update { it.copy(isGenerating = false, errorMessage = err.displayMessage(strings())) }
-            }
-        }
+            },
+            onFailure = { err ->
+                if (turnId == turnGeneration.get()) {
+                    _uiState.update {
+                        it.copy(
+                            streaming = null,
+                            errorMessage = err.displayMessage(strings()),
+                        )
+                    }
+                }
+            },
+        )
     }
 
-    private fun handleTurnEvent(convId: String, event: TurnEvent) {
+    private fun handleTurnEvent(turnId: Long, convId: String, event: TurnEvent) {
+        if (turnId != turnGeneration.get() || _uiState.value.conversation?.id != convId) return
         when (event) {
-            is TurnEvent.TextDelta -> _uiState.update {
-                it.copy(streamingText = it.streamingText + event.delta)
+            is TurnEvent.TextDelta -> _uiState.update { state ->
+                val streaming = state.streaming ?: return@update state
+                state.copy(streaming = streaming.copy(text = streaming.text + event.delta))
             }
-            is TurnEvent.ReasoningDelta -> _uiState.update {
-                it.copy(streamingReasoning = it.streamingReasoning + event.delta)
+            is TurnEvent.ReasoningDelta -> _uiState.update { state ->
+                val streaming = state.streaming ?: return@update state
+                state.copy(streaming = streaming.copy(reasoning = streaming.reasoning + event.delta))
             }
-            is TurnEvent.CitationsUpdated -> _uiState.update {
-                it.copy(streamingCitations = event.citations)
+            is TurnEvent.CitationsUpdated -> _uiState.update { state ->
+                val streaming = state.streaming ?: return@update state
+                state.copy(streaming = streaming.copy(citations = event.citations))
             }
             is TurnEvent.SkillsUpdated -> {
                 viewModelScope.launch(Dispatchers.IO) {
                     val allSkills = runCatching { engine.listSkills() }.getOrNull()
                     val refreshedDetail = runCatching { engine.getConversation(convId) }.getOrNull()
+                    if (turnId != turnGeneration.get() || _uiState.value.conversation?.id != convId) {
+                        return@launch
+                    }
                     _uiState.update { state ->
                         state.copy(
                             skills = allSkills ?: state.skills,
@@ -531,6 +573,7 @@ class ChatViewModel(
                 }
             }
             is TurnEvent.ToolCallStarted -> _uiState.update { state ->
+                val streaming = state.streaming ?: return@update state
                 val running = ToolCallRecord(
                     callId = event.callId,
                     skillId = event.skillId,
@@ -539,21 +582,25 @@ class ChatViewModel(
                     output = null,
                     status = ToolCallStatus.RUNNING,
                 )
-                state.copy(streamingToolCalls = state.streamingToolCalls + running)
+                state.copy(streaming = streaming.copy(toolCalls = streaming.toolCalls + running))
             }
             is TurnEvent.ToolApprovalNeeded -> _uiState.update { state ->
-                val updatedCalls = state.streamingToolCalls.map { tc ->
+                val streaming = state.streaming ?: return@update state
+                val updatedCalls = streaming.toolCalls.map { tc ->
                     if (tc.callId == event.request.callId) {
                         tc.copy(status = ToolCallStatus.AWAITING_APPROVAL)
                     } else tc
                 }
                 state.copy(
-                    streamingToolCalls = updatedCalls,
-                    pendingApproval = event.request,
+                    streaming = streaming.copy(
+                        toolCalls = updatedCalls,
+                        pendingApproval = event.request,
+                    )
                 )
             }
             is TurnEvent.ToolCallFinished -> _uiState.update { state ->
-                val replaced = state.streamingToolCalls.map { tc ->
+                val streaming = state.streaming ?: return@update state
+                val replaced = streaming.toolCalls.map { tc ->
                     if (tc.callId == event.record.callId) event.record else tc
                 }
                 val nextList = if (replaced.any { it.callId == event.record.callId }) {
@@ -561,24 +608,22 @@ class ChatViewModel(
                 } else {
                     replaced + event.record
                 }
-                state.copy(streamingToolCalls = nextList)
+                state.copy(streaming = streaming.copy(toolCalls = nextList))
             }
             is TurnEvent.TurnCompleted -> {
                 viewModelScope.launch(Dispatchers.IO) {
                     val refreshedDetail = runCatching { engine.getConversation(convId) }.getOrNull()
                     val refreshedConvs = runCatching { engine.listConversations() }.getOrNull()
                     val refreshedSkills = runCatching { engine.listSkills() }.getOrNull()
+                    if (turnId != turnGeneration.get() || _uiState.value.conversation?.id != convId) {
+                        return@launch
+                    }
                     _uiState.update { state ->
                         state.copy(
                             skills = refreshedSkills ?: state.skills,
                             conversation = refreshedDetail ?: state.conversation,
                             conversations = refreshedConvs ?: state.conversations,
-                            streamingText = "",
-                            streamingReasoning = "",
-                            streamingToolCalls = emptyList(),
-                            streamingCitations = emptyList(),
-                            pendingApproval = null,
-                            isGenerating = false,
+                            streaming = null,
                         )
                     }
                 }
@@ -586,23 +631,20 @@ class ChatViewModel(
             TurnEvent.TurnCancelled -> {
                 viewModelScope.launch(Dispatchers.IO) {
                     val refreshedDetail = runCatching { engine.getConversation(convId) }.getOrNull()
+                    if (turnId != turnGeneration.get() || _uiState.value.conversation?.id != convId) {
+                        return@launch
+                    }
                     _uiState.update { state ->
                         state.copy(
                             conversation = refreshedDetail ?: state.conversation,
-                            streamingText = "",
-                            streamingReasoning = "",
-                            streamingToolCalls = emptyList(),
-                            streamingCitations = emptyList(),
-                            pendingApproval = null,
-                            isGenerating = false,
+                            streaming = null,
                         )
                     }
                 }
             }
             is TurnEvent.TurnFailed -> _uiState.update {
                 it.copy(
-                    pendingApproval = null,
-                    isGenerating = false,
+                    streaming = null,
                     errorMessage = event.error.displayMessage(strings()),
                 )
             }
@@ -614,15 +656,18 @@ class ChatViewModel(
             callId = callId,
             decision = if (allow) ApprovalDecision.ALLOW_ONCE else ApprovalDecision.DENY,
         )
-        _uiState.update { it.copy(pendingApproval = null) }
+        _uiState.update { state ->
+            state.copy(streaming = state.streaming?.copy(pendingApproval = null))
+        }
     }
 
     fun cancelTurn() {
-        activeTurn?.cancel()
+        cancelActiveTurn()
+        _uiState.update { it.copy(streaming = null) }
     }
 
     override fun onCleared() {
-        activeTurn?.cancel()
+        cancelActiveTurn()
         engine.close()
         super.onCleared()
     }

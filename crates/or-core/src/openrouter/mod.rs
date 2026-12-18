@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::time::Duration;
 
 use futures_util::StreamExt;
 use reqwest::Client;
@@ -9,7 +8,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::domain::conversation::{MessageRecord, MessageRole, TurnUsage, UrlCitation};
 use crate::domain::model::{ModelCapabilities, ModelSpec, TokenPricing};
-use crate::domain::tool::{ToolSpec, WebSearchEngine};
+use crate::domain::tool::WebSearchEngine;
 use crate::error::{CoreError, CoreResult};
 
 /// Internal OpenRouter HTTP + SSE client.
@@ -112,6 +111,14 @@ pub(crate) struct AssembledToolCall {
     pub arguments_json: String,
 }
 
+/// Client-executed function tool advertised to OpenRouter.
+#[derive(Debug, Clone)]
+pub(crate) struct FunctionToolDef {
+    pub name: String,
+    pub description: String,
+    pub parameters_json_schema: String,
+}
+
 /// Per-chunk callback invoked while reading SSE lines from OpenRouter.
 pub(crate) enum StreamDelta {
     Text(String),
@@ -121,22 +128,17 @@ pub(crate) enum StreamDelta {
 
 impl OpenRouterClient {
     pub(crate) fn new(
+        http: Client,
         base_url: String,
         app_referer: Option<String>,
         app_title: Option<String>,
-    ) -> CoreResult<Self> {
-        let http = Client::builder()
-            .connect_timeout(Duration::from_secs(20))
-            .build()
-            .map_err(|e| CoreError::Network {
-                reason: e.to_string(),
-            })?;
-        Ok(Self {
+    ) -> Self {
+        Self {
             http,
             base_url: base_url.trim_end_matches('/').to_owned(),
             app_referer,
             app_title,
-        })
+        }
     }
 
     fn apply_common_headers(
@@ -200,7 +202,7 @@ impl OpenRouterClient {
         model_id: &str,
         system_prompt: Option<&str>,
         history: &[ChatTurnMessage],
-        client_tools: &[ToolSpec],
+        client_tools: &[FunctionToolDef],
         server_web_search: Option<(WebSearchEngine, u8)>,
         cancel: &CancellationToken,
         mut on_delta: F,
@@ -284,17 +286,15 @@ impl OpenRouterClient {
 
         let mut byte_stream = resp.bytes_stream();
         let mut line_buf: Vec<u8> = Vec::new();
+        let mut state = SseRoundState::default();
+        let mut cancelled = false;
 
-        let mut content = String::new();
-        let mut reasoning = String::new();
-        let mut tool_accum: BTreeMap<usize, PartialToolCall> = BTreeMap::new();
-        let mut citations: Vec<UrlCitation> = Vec::new();
-        let mut usage: Option<TurnUsage> = None;
-        let mut done = false;
-
-        while !done {
+        while !state.done {
             let next_chunk = tokio::select! {
-                _ = cancel.cancelled() => break,
+                _ = cancel.cancelled() => {
+                    cancelled = true;
+                    break;
+                }
                 item = byte_stream.next() => item,
             };
 
@@ -308,117 +308,20 @@ impl OpenRouterClient {
 
             while let Some(newline_pos) = line_buf.iter().position(|&b| b == b'\n') {
                 let raw_line: Vec<u8> = line_buf.drain(..=newline_pos).collect();
-                let line = String::from_utf8_lossy(&raw_line);
-                let trimmed = line.trim();
-                if trimmed.is_empty() || trimmed.starts_with(':') {
-                    continue;
-                }
-                let Some(data_payload) = trimmed.strip_prefix("data:") else {
-                    continue;
-                };
-                let data_str = data_payload.trim();
-                if data_str == "[DONE]" {
-                    done = true;
+                process_sse_line(&raw_line, &mut state, &mut on_delta)?;
+                if state.done {
                     break;
-                }
-
-                let chunk_json: Value = match serde_json::from_str(data_str) {
-                    Ok(v) => v,
-                    Err(_) => continue,
-                };
-
-                if let Some(err_obj) = chunk_json.get("error") {
-                    let status_code = err_obj
-                        .get("code")
-                        .and_then(Value::as_u64)
-                        .and_then(|c| u16::try_from(c).ok())
-                        .unwrap_or(500);
-                    let detail = err_obj
-                        .get("message")
-                        .and_then(Value::as_str)
-                        .unwrap_or("OpenRouter stream error")
-                        .to_owned();
-                    return Err(CoreError::ApiError {
-                        status: status_code,
-                        detail,
-                    });
-                }
-
-                if let Some(u) = chunk_json.get("usage").and_then(parse_wire_usage) {
-                    usage = Some(u);
-                }
-
-                if let Some(choices) = chunk_json.get("choices").and_then(Value::as_array) {
-                    for choice in choices {
-                        if let Some(delta) = choice.get("delta") {
-                            if let Some(text_piece) = delta
-                                .get("content")
-                                .and_then(Value::as_str)
-                                .filter(|s| !s.is_empty())
-                            {
-                                content.push_str(text_piece);
-                                on_delta(StreamDelta::Text(text_piece.to_owned()));
-                            }
-
-                            let reasoning_piece = delta
-                                .get("reasoning")
-                                .and_then(Value::as_str)
-                                .or_else(|| delta.get("reasoning_content").and_then(Value::as_str));
-                            if let Some(r_piece) = reasoning_piece.filter(|s| !s.is_empty()) {
-                                reasoning.push_str(r_piece);
-                                on_delta(StreamDelta::Reasoning(r_piece.to_owned()));
-                            }
-
-                            if let Some(tc_list) =
-                                delta.get("tool_calls").and_then(Value::as_array)
-                            {
-                                for (fallback_idx, tc) in tc_list.iter().enumerate() {
-                                    let idx = tc
-                                        .get("index")
-                                        .and_then(Value::as_u64)
-                                        .map(|i| i as usize)
-                                        .unwrap_or(fallback_idx);
-                                    let entry = tool_accum.entry(idx).or_default();
-                                    if let Some(id) = tc
-                                        .get("id")
-                                        .and_then(Value::as_str)
-                                        .filter(|s| !s.is_empty())
-                                    {
-                                        entry.call_id = id.to_owned();
-                                    }
-                                    if let Some(func) = tc.get("function") {
-                                        if let Some(name) = func
-                                            .get("name")
-                                            .and_then(Value::as_str)
-                                            .filter(|s| !s.is_empty())
-                                        {
-                                            entry.tool_name.push_str(name);
-                                        }
-                                        if let Some(args) =
-                                            func.get("arguments").and_then(Value::as_str)
-                                        {
-                                            entry.arguments_json.push_str(args);
-                                        }
-                                    }
-                                }
-                            }
-
-                            if collect_annotations(delta.get("annotations"), &mut citations) {
-                                on_delta(StreamDelta::Citations(citations.clone()));
-                            }
-                        }
-
-                        if let Some(msg) = choice.get("message")
-                            && collect_annotations(msg.get("annotations"), &mut citations)
-                        {
-                            on_delta(StreamDelta::Citations(citations.clone()));
-                        }
-                    }
                 }
             }
         }
 
-        let tool_calls = tool_accum
+        if !cancelled && !state.done && !line_buf.is_empty() {
+            let trailing = std::mem::take(&mut line_buf);
+            process_sse_line(&trailing, &mut state, &mut on_delta)?;
+        }
+
+        let tool_calls = state
+            .tool_accum
             .into_values()
             .enumerate()
             .filter(|(_, tc)| !tc.tool_name.is_empty())
@@ -438,17 +341,137 @@ impl OpenRouterClient {
             .collect();
 
         Ok(StreamedModelRound {
-            content,
-            reasoning: if reasoning.is_empty() {
+            content: state.content,
+            reasoning: if state.reasoning.is_empty() {
                 None
             } else {
-                Some(reasoning)
+                Some(state.reasoning)
             },
             tool_calls,
-            citations,
-            usage,
+            citations: state.citations,
+            usage: state.usage,
         })
     }
+}
+
+#[derive(Default)]
+struct SseRoundState {
+    content: String,
+    reasoning: String,
+    tool_accum: BTreeMap<usize, PartialToolCall>,
+    citations: Vec<UrlCitation>,
+    usage: Option<TurnUsage>,
+    done: bool,
+}
+
+fn process_sse_line<F>(raw_line: &[u8], state: &mut SseRoundState, on_delta: &mut F) -> CoreResult<()>
+where
+    F: FnMut(StreamDelta),
+{
+    let line = String::from_utf8_lossy(raw_line);
+    let trimmed = line.trim();
+    if trimmed.is_empty() || trimmed.starts_with(':') {
+        return Ok(());
+    }
+    let Some(data_payload) = trimmed.strip_prefix("data:") else {
+        return Ok(());
+    };
+    let data_str = data_payload.trim();
+    if data_str == "[DONE]" {
+        state.done = true;
+        return Ok(());
+    }
+
+    let chunk_json: Value = match serde_json::from_str(data_str) {
+        Ok(v) => v,
+        Err(_) => return Ok(()),
+    };
+
+    if let Some(err_obj) = chunk_json.get("error") {
+        let status_code = err_obj
+            .get("code")
+            .and_then(Value::as_u64)
+            .and_then(|c| u16::try_from(c).ok())
+            .unwrap_or(500);
+        let detail = err_obj
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or("OpenRouter stream error")
+            .to_owned();
+        return Err(CoreError::ApiError {
+            status: status_code,
+            detail,
+        });
+    }
+
+    if let Some(u) = chunk_json.get("usage").and_then(parse_wire_usage) {
+        state.usage = Some(u);
+    }
+
+    if let Some(choices) = chunk_json.get("choices").and_then(Value::as_array) {
+        for choice in choices {
+            if let Some(delta) = choice.get("delta") {
+                if let Some(text_piece) = delta
+                    .get("content")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                {
+                    state.content.push_str(text_piece);
+                    on_delta(StreamDelta::Text(text_piece.to_owned()));
+                }
+
+                let reasoning_piece = delta
+                    .get("reasoning")
+                    .and_then(Value::as_str)
+                    .or_else(|| delta.get("reasoning_content").and_then(Value::as_str));
+                if let Some(r_piece) = reasoning_piece.filter(|s| !s.is_empty()) {
+                    state.reasoning.push_str(r_piece);
+                    on_delta(StreamDelta::Reasoning(r_piece.to_owned()));
+                }
+
+                if let Some(tc_list) = delta.get("tool_calls").and_then(Value::as_array) {
+                    for (fallback_idx, tc) in tc_list.iter().enumerate() {
+                        let idx = tc
+                            .get("index")
+                            .and_then(Value::as_u64)
+                            .map(|i| i as usize)
+                            .unwrap_or(fallback_idx);
+                        let entry = state.tool_accum.entry(idx).or_default();
+                        if let Some(id) = tc
+                            .get("id")
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty())
+                        {
+                            entry.call_id = id.to_owned();
+                        }
+                        if let Some(func) = tc.get("function") {
+                            if let Some(name) = func
+                                .get("name")
+                                .and_then(Value::as_str)
+                                .filter(|s| !s.is_empty())
+                            {
+                                entry.tool_name.push_str(name);
+                            }
+                            if let Some(args) = func.get("arguments").and_then(Value::as_str) {
+                                entry.arguments_json.push_str(args);
+                            }
+                        }
+                    }
+                }
+
+                if collect_annotations(delta.get("annotations"), &mut state.citations) {
+                    on_delta(StreamDelta::Citations(state.citations.clone()));
+                }
+            }
+
+            if let Some(msg) = choice.get("message")
+                && collect_annotations(msg.get("annotations"), &mut state.citations)
+            {
+                on_delta(StreamDelta::Citations(state.citations.clone()));
+            }
+        }
+    }
+    Ok(())
 }
 
 #[derive(Default)]

@@ -108,6 +108,8 @@ fun SkillSheet(
             ) {
                 items(skills, key = { it.id }) { skill ->
                     val isEnabled = activeSkillIds.contains(skill.id)
+                    val displayName = skill.localizedName(strings)
+                    val displayDescription = skill.localizedDescription(strings)
                     Card(modifier = Modifier.fillMaxWidth()) {
                         Column(modifier = Modifier.padding(14.dp)) {
                             Row(
@@ -120,7 +122,7 @@ fun SkillSheet(
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
                                         Text(
-                                            text = skill.name,
+                                            text = displayName,
                                             style = MaterialTheme.typography.titleMedium,
                                             fontWeight = FontWeight.SemiBold,
                                         )
@@ -141,9 +143,9 @@ fun SkillSheet(
                                             )
                                         }
                                     }
-                                    if (skill.description.isNotBlank()) {
+                                    if (displayDescription.isNotBlank()) {
                                         Text(
-                                            text = skill.description,
+                                            text = displayDescription,
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         )
@@ -206,15 +208,17 @@ fun SkillSheet(
                     }
 
                     items(uninstalledTemplates, key = { "tpl_${it.id}" }) { tpl ->
+                        val displayName = tpl.localizedName(strings)
+                        val displayDescription = tpl.localizedDescription(strings)
                         OutlinedCard(modifier = Modifier.fillMaxWidth()) {
                             Column(modifier = Modifier.padding(14.dp)) {
                                 Text(
-                                    text = tpl.name,
+                                    text = displayName,
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.SemiBold,
                                 )
                                 Text(
-                                    text = tpl.description,
+                                    text = displayDescription,
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -254,14 +258,23 @@ fun SkillSheet(
     }
 
     if (inspectedSkill != null) {
+        val inspectedName = inspectedSkill.localizedName(strings)
+        val inspectedDescription = inspectedSkill.localizedDescription(strings)
         AlertDialog(
             onDismissRequest = { onInspectSkill(null) },
-            title = { Text("${inspectedSkill.name} (${inspectedSkill.id})") },
+            title = { Text("$inspectedName (${inspectedSkill.id})") },
             text = {
                 Column(
                     modifier = Modifier.verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
+                    if (inspectedDescription.isNotBlank()) {
+                        Text(
+                            text = inspectedDescription,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                     Text(
                         text = strings.skillInstructionsLabel,
                         style = MaterialTheme.typography.labelLarge,

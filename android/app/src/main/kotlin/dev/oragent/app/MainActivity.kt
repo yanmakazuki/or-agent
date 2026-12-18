@@ -42,6 +42,10 @@ class MainActivity : ComponentActivity() {
                 ?: Locale.getDefault().language
             val strings = resolveStrings(state.language, systemLang)
 
+            LaunchedEffect(systemLang) {
+                vm.syncSystemLanguage(systemLang)
+            }
+
             LaunchedEffect(darkTheme) {
                 enableEdgeToEdge(
                     statusBarStyle = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT) { darkTheme },

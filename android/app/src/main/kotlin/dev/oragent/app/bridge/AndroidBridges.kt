@@ -3,8 +3,6 @@ package dev.oragent.app.bridge
 import android.content.Context
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
-import uniffi.or_core.CoreException
-import uniffi.or_core.HostToolExecutor
 import uniffi.or_core.SecretStore
 
 class KeystoreSecretStore(context: Context) : SecretStore {
@@ -40,11 +38,5 @@ class KeystoreSecretStore(context: Context) : SecretStore {
 
     companion object {
         private const val KEY_API_TOKEN = "openrouter_api_key"
-    }
-}
-
-class AndroidHostToolExecutor(@Suppress("UNUSED_PARAMETER") context: Context) : HostToolExecutor {
-    override fun executeHostTool(capability: String, argumentsJson: String): String {
-        throw CoreException.HostBridge("Unsupported Android capability: $capability")
     }
 }

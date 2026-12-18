@@ -8,34 +8,24 @@ use serde_json::{Value, json};
 use url::Url;
 
 use crate::domain::tool::{
-    BuiltinTool, HostToolExecutor, HttpAuth, HttpMethod, HttpToolConfig, ToolKind, ToolSpec,
+    BuiltinTool, HttpAuth, HttpMethod, HttpToolConfig, ToolKind, ToolSpec,
 };
 use crate::error::{CoreError, CoreResult};
 use crate::oauth::OAuthManager;
 
 const MAX_FETCH_BYTES: usize = 256 * 1024;
 const MAX_FETCH_CHARS: usize = 16_000;
-const USER_AGENT: &str = "Mozilla/5.0 (Linux; Android 15; or-agent/0.1)";
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 
-/// Routes a model-requested tool call to its backing implementation (`Builtin`, `HttpEndpoint`, or `HostBridge`).
+/// Routes a model-requested tool call to its backing implementation (`Builtin` or `HttpEndpoint`).
 pub(crate) struct ToolDispatcher {
     http: Client,
-    host_bridge: Arc<dyn HostToolExecutor>,
     oauth: Arc<OAuthManager>,
 }
 
 impl ToolDispatcher {
-    pub(crate) fn new(host_bridge: Arc<dyn HostToolExecutor>, oauth: Arc<OAuthManager>) -> Self {
-        let http = Client::builder()
-            .user_agent(USER_AGENT)
-            .timeout(Duration::from_secs(20))
-            .build()
-            .unwrap_or_else(|_| Client::new());
-        Self {
-            http,
-            host_bridge,
-            oauth,
-        }
+    pub(crate) fn new(http: Client, oauth: Arc<OAuthManager>) -> Self {
+        Self { http, oauth }
     }
 
     pub(crate) async fn execute(
@@ -49,16 +39,6 @@ impl ToolDispatcher {
                 "openrouter:web_search is executed server-side by OpenRouter".to_owned(),
             ),
             ToolKind::HttpEndpoint { config } => self.execute_http(config, arguments_json).await,
-            ToolKind::HostBridge { capability } => {
-                let host = Arc::clone(&self.host_bridge);
-                let cap = capability.clone();
-                let args = arguments_json.to_owned();
-                tokio::task::spawn_blocking(move || host.execute_host_tool(cap, args))
-                    .await
-                    .map_err(|e| CoreError::HostBridge {
-                        reason: e.to_string(),
-                    })?
-            }
         }
     }
 
@@ -104,6 +84,7 @@ impl ToolDispatcher {
         let resp = self
             .http
             .get(parsed.clone())
+            .timeout(REQUEST_TIMEOUT)
             .send()
             .await
             .map_err(|e| CoreError::Network {
@@ -171,6 +152,7 @@ impl ToolDispatcher {
         let html = self
             .http
             .get(search_url)
+            .timeout(REQUEST_TIMEOUT)
             .send()
             .await
             .map_err(|e| CoreError::Network {
@@ -259,7 +241,9 @@ impl ToolDispatcher {
             HttpMethod::Put => self.http.put(parsed).json(&Value::Object(leftover)),
             HttpMethod::Patch => self.http.patch(parsed).json(&Value::Object(leftover)),
         }
-        .timeout(Duration::from_millis(config.timeout_ms.max(1_000)));
+        .timeout(Duration::from_millis(
+            config.timeout_ms.clamp(1_000, REQUEST_TIMEOUT.as_millis() as u64),
+        ));
 
         match &config.auth {
             HttpAuth::None => {}

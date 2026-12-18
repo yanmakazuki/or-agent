@@ -14,7 +14,6 @@ Kotlin側は単一の`OrEngine`インスタンスだけを保持し、OpenRouter
 class ChatViewModel(
     appContext: Context,
     secretStore: KeystoreSecretStore,
-    hostTools: AndroidHostToolExecutor,
 ) : ViewModel() {
     private val engine = OrEngine(
         EngineConfig(
@@ -26,7 +25,6 @@ class ChatViewModel(
             toolFallbackPolicy = ToolFallbackPolicy.PROMPT_ONLY_WITH_WARNING,
         ),
         secretStore = secretStore,
-        hostTools = hostTools,
     )
 
     private var activeTurn: ActiveTurn? = null
@@ -90,7 +88,6 @@ Androidエミュレータを起動せず、`cargo test`だけでモデル互換�
 let engine = OrEngine::new(
     EngineConfig::in_memory(),
     Arc::new(MemorySecretStore::with_key("sk-or-v1-test")),
-    Arc::new(NoopHostToolExecutor),
 )?;
 
 let skill = engine.import_skill_markdown(include_str!("../../skills/web-research/SKILL.md"))?;
@@ -114,12 +111,12 @@ or-agent/
 │   │       │   ├── mod.rs
 │   │       │   ├── model.rs        # ModelSpec, ModelCapabilities, ModelFilter, 互換性判定
 │   │       │   ├── skill.rs        # Skill, SKILL.mdパーサ, ModelHint
-│   │       │   ├── tool.rs         # ToolSpec, ToolKind (Builtin / Http / Host), ApprovalPolicy
+│   │       │   ├── tool.rs         # ToolSpec, ToolKind (Builtin / Http), ApprovalPolicy
 │   │       │   └── conversation.rs # Conversation, Message, ToolCallRecord, TurnEvent
 │   │       ├── agent/
 │   │       │   ├── mod.rs
 │   │       │   ├── runner.rs       # SSEストリーム結合 + マルチステップToolループ制御
-│   │       │   └── executor.rs     # 組み込みツール・宣言的HTTPツール・Hostブリッジ実行
+│   │       │   └── executor.rs     # 組み込みツール・宣言的HTTPツール実行
 │   │       ├── openrouter/
 │   │       │   └── mod.rs          # 非公開Wire DTO, /models取得, /chat/completions SSE
 │   │       └── storage/
@@ -135,7 +132,7 @@ or-agent/
 主要な設計判断は以下の通り。
 
 1. **単一ファサードによる深いインターフェース (`OrEngine`)**:
-   OpenRouterのWire型（`WireChatRequest`, `WireSseDelta`）、内部のマルチスレッド`tokio::Runtime`、SQLiteのスキーマはすべて`pub(crate)`以下に隠蔽する（`per boundary-discipline`）。Kotlinに公開するのは`OrEngine`、`ActiveTurn`、および2つのForeign Trait（`SecretStore`, `HostToolExecutor`）に限定する。
+   OpenRouterのWire型（`WireChatRequest`, `WireSseDelta`）、内部のマルチスレッド`tokio::Runtime`、SQLiteのスキーマはすべて`pub(crate)`以下に隠蔽する（`per boundary-discipline`）。Kotlinに公開するのは`OrEngine`、`ActiveTurn`、およびForeign Trait（`SecretStore`）に限定する。
 2. **低頻度スナップショットと高頻度ストリームの分離 (`per separate-before-serializing-shared-state`)**:
    モデル一覧（300件超）や会話設定の更新は`ConversationDetail`スナップショットとして返し、生成中のトークン差分・推論（Reasoning）差分・ツール発火状態はターン専用の`ActiveTurn` + `TurnObserver`ストリームで流す。1ターンにつき1つの独立したTokioタスクが状態を持ち、キャンセル用の`CancellationToken`とツール承認待ち用の`Mutex<HashMap<String, oneshot::Sender<ApprovalDecision>>>`だけを`ActiveTurn`が共有する。
 3. **モデル機能とスキル要件の整合性を型で表現 (`per type-system-discipline`)**:
@@ -144,7 +141,6 @@ or-agent/
    - **OpenRouter Server Tool (`openrouter:web_search`)**: 会話ごとのWeb検索トグル（`WebSearchMode::OpenRouterServer`、エンジン `Auto` / `Native` / `Exa` / `Perplexity` / `Parallel` 選択可）またはスキル側の宣言で有効化できる。非推奨となった旧 `plugins: [{ id: "web" }]` ではなく最新の `tools: [{ "type": "openrouter:web_search" }]` Server Tool 仕様を使用し、レスポンスの `annotations`（`url_citation`）を `UrlCitation` として抽出・UI表示する。OpenRouter側で実行されるため、クライアントTool Calling非対応のモデルでも動作する。
    - **`Builtin` (Rust純粋実装)**: `WebSearch`（DuckDuckGo HTML検索による追加課金なしのローカル実行モード `WebSearchMode::ClientDuckDuckGo` でも利用）、`WebFetch`（URL本文抽出）、`CurrentTime`。
    - **`HttpEndpoint`**: `SKILL.md`フロントマターで宣言できるカスタムHTTP/Webhookツール（URLテンプレート、メソッド、JSON Schema引数）。
-   - **`HostBridge`**: `HostToolExecutor`トレイト経由でAndroid側に委譲するツール（将来のOS固有連携向け拡張点）。
    すべてのクライアント実行ツールは`ApprovalPolicy`（`AlwaysAllow` / `ConfirmEachTime`）を持ち、副作用のあるツール実行前にUI確認を挟める。また`max_tool_rounds`上限により無限ループによるOpenRouterクレジット消費を構造的に防ぐ。
 5. **機密情報の非永続化境界とOAuth 2.0 (PKCE)**:
    OpenRouterのAPIキー、Google Workspace OAuthトークン（`access_token` / `refresh_token`）、名前付きBearerトークンはSQLiteに一切保存せず、汎用 `SecretStore` トレイト経由でAndroid Keystore（`EncryptedSharedPreferences`）に暗号化保存する。Google OAuth 2.0はRustコア内のローカルループバック（`127.0.0.1:<port>` + PKCE `S256`）で認可コードを受け取り、有効期限切れ時は `HttpEndpoint` 実行直前に自動リフレッシュする。

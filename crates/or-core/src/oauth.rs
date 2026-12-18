@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -10,16 +10,23 @@ use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
-use tokio::sync::Mutex;
+use tokio::sync::Mutex as AsyncMutex;
+use tokio_util::sync::CancellationToken;
 use url::Url;
 
-use crate::SecretStore;
 use crate::error::{CoreError, CoreResult};
+use crate::{SecretStore, validate_ascii_token};
 
 pub const SECRET_KEY_GOOGLE_CLIENT: &str = "google_oauth_client_config";
 pub const SECRET_KEY_GOOGLE_TOKENS: &str = "google_oauth_tokens";
 pub const DEFAULT_GOOGLE_AUTH_URL: &str = "https://accounts.google.com/o/oauth2/v2/auth";
 pub const DEFAULT_GOOGLE_TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
+const CALENDAR_FULL_SCOPE: &str = "https://www.googleapis.com/auth/calendar";
+const CALENDAR_READONLY_SCOPE: &str = "https://www.googleapis.com/auth/calendar.readonly";
+const CALENDAR_EVENTS_SCOPE: &str = "https://www.googleapis.com/auth/calendar.events";
+const DRIVE_FULL_SCOPE: &str = "https://www.googleapis.com/auth/drive";
+const DRIVE_READONLY_SCOPE: &str = "https://www.googleapis.com/auth/drive.readonly";
 
 /// Default Google Workspace scopes requested when signing in from Settings.
 pub fn default_workspace_scopes() -> Vec<String> {
@@ -79,25 +86,32 @@ pub(crate) struct OAuthManager {
     secrets: Arc<dyn SecretStore>,
     auth_endpoint: String,
     token_endpoint: String,
-    refresh_lock: Mutex<()>,
+    refresh_lock: AsyncMutex<()>,
+    active_flow_cancel: StdMutex<Option<CancellationToken>>,
 }
 
 impl OAuthManager {
     pub(crate) fn new(
+        http: Client,
         secrets: Arc<dyn SecretStore>,
         auth_endpoint: Option<String>,
         token_endpoint: Option<String>,
     ) -> Self {
-        let http = Client::builder()
-            .timeout(Duration::from_secs(20))
-            .build()
-            .unwrap_or_else(|_| Client::new());
         Self {
             http,
             secrets,
             auth_endpoint: auth_endpoint.unwrap_or_else(|| DEFAULT_GOOGLE_AUTH_URL.to_owned()),
             token_endpoint: token_endpoint.unwrap_or_else(|| DEFAULT_GOOGLE_TOKEN_URL.to_owned()),
-            refresh_lock: Mutex::new(()),
+            refresh_lock: AsyncMutex::new(()),
+            active_flow_cancel: StdMutex::new(None),
+        }
+    }
+
+    pub(crate) fn cancel_loopback_flow(&self) {
+        if let Ok(mut slot) = self.active_flow_cancel.lock()
+            && let Some(token) = slot.take()
+        {
+            token.cancel();
         }
     }
 
@@ -128,14 +142,8 @@ impl OAuthManager {
         refresh_token: Option<String>,
         scopes: Vec<String>,
     ) -> CoreResult<GoogleOAuthStatus> {
-        let trimmed = access_token.trim().to_owned();
-        if trimmed.is_empty() || !trimmed.bytes().all(|b| (0x21..=0x7E).contains(&b)) {
-            return Err(CoreError::OAuth {
-                reason: "Access token must contain printable ASCII characters only".to_owned(),
-            });
-        }
         let tokens = StoredGoogleTokens {
-            access_token: trimmed,
+            access_token: validate_ascii_token(&access_token)?,
             refresh_token: refresh_token
                 .map(|s| s.trim().to_owned())
                 .filter(|s| !s.is_empty()),
@@ -159,8 +167,8 @@ impl OAuthManager {
         let client_cfg = self.load_client_config()?;
         let tokens = self.load_tokens()?;
         let preview = client_cfg.as_ref().map(|c| {
-            if c.client_id.len() > 18 {
-                format!("{}…", &c.client_id[..18])
+            if c.client_id.chars().count() > 18 {
+                format!("{}…", c.client_id.chars().take(18).collect::<String>())
             } else {
                 c.client_id.clone()
             }
@@ -191,6 +199,7 @@ impl OAuthManager {
         GoogleOAuthFlowStart,
         tokio::sync::oneshot::Receiver<CoreResult<GoogleOAuthStatus>>,
     )> {
+        self.cancel_loopback_flow();
         let client_cfg = self.load_client_config()?.ok_or_else(|| CoreError::OAuth {
             reason: "Google OAuth Client ID is not configured yet".to_owned(),
         })?;
@@ -235,28 +244,36 @@ impl OAuthManager {
             .append_pair("prompt", "consent")
             .append_pair("state", &state_token);
 
+        let cancel = CancellationToken::new();
+        if let Ok(mut slot) = self.active_flow_cancel.lock() {
+            *slot = Some(cancel.clone());
+        }
+
         let (tx, rx) = tokio::sync::oneshot::channel();
         let manager = Arc::clone(self);
         let redirect_clone = redirect_uri.clone();
 
         tokio::spawn(async move {
-            let outcome = tokio::time::timeout(
-                Duration::from_secs(180),
-                manager.accept_loopback_and_exchange(
-                    listener,
-                    &client_cfg,
-                    &redirect_clone,
-                    &code_verifier,
-                    &state_token,
-                    effective_scopes,
-                ),
-            )
-            .await
-            .unwrap_or_else(|_| {
-                Err(CoreError::OAuth {
-                    reason: "OAuth sign-in timed out after 3 minutes".to_owned(),
-                })
-            });
+            let outcome = tokio::select! {
+                _ = cancel.cancelled() => Err(CoreError::OAuth {
+                    reason: "OAuth sign-in was cancelled".to_owned(),
+                }),
+                result = tokio::time::timeout(
+                    Duration::from_secs(180),
+                    manager.accept_loopback_and_exchange(
+                        listener,
+                        &client_cfg,
+                        &redirect_clone,
+                        &code_verifier,
+                        &state_token,
+                        effective_scopes,
+                    ),
+                ) => result.unwrap_or_else(|_| {
+                    Err(CoreError::OAuth {
+                        reason: "OAuth sign-in timed out after 3 minutes".to_owned(),
+                    })
+                }),
+            };
             let _ = tx.send(outcome);
         });
 
@@ -382,51 +399,20 @@ impl OAuthManager {
             form.push(("client_secret", secret));
         }
 
-        let resp = self
-            .http
-            .post(&self.token_endpoint)
-            .form(&form)
-            .send()
-            .await
-            .map_err(|e| CoreError::OAuth {
-                reason: e.to_string(),
-            })?;
-        let status = resp.status();
-        let body = resp.text().await.unwrap_or_default();
-        if !status.is_success() {
-            return Err(CoreError::OAuth {
-                reason: format!("token endpoint HTTP {}: {}", status.as_u16(), body),
-            });
-        }
-
-        let parsed: TokenEndpointResponse =
-            serde_json::from_str(&body).map_err(|e| CoreError::OAuth {
-                reason: format!("invalid token JSON: {e}"),
-            })?;
-
         let existing_refresh = self.load_tokens()?.and_then(|t| t.refresh_token);
-        let granted_scopes = parsed
-            .scope
-            .map(|s| s.split_whitespace().map(str::to_owned).collect())
-            .unwrap_or(requested_scopes);
-        let expires_at_unix_sec = parsed
-            .expires_in
-            .map(|secs| Utc::now().timestamp() + secs.max(0));
-
-        let stored = StoredGoogleTokens {
-            access_token: parsed.access_token,
-            refresh_token: parsed.refresh_token.or(existing_refresh),
-            expires_at_unix_sec,
-            granted_scopes,
-        };
-        self.store_tokens(&stored)?;
+        self.request_and_store_tokens(&form, requested_scopes, existing_refresh, |status, body| {
+            CoreError::OAuth {
+                reason: format!("token endpoint HTTP {}: {}", status, body),
+            }
+        })
+        .await?;
         self.get_status()
     }
 
     /// Returns a non-expired Google OAuth access token, refreshing automatically when needed.
     pub(crate) async fn valid_google_access_token(
         &self,
-        _required_scopes: &[String],
+        required_scopes: &[String],
     ) -> CoreResult<String> {
         let _guard = self.refresh_lock.lock().await;
         let tokens = self.load_tokens()?.ok_or_else(|| CoreError::AuthRequired {
@@ -439,6 +425,7 @@ impl OAuthManager {
             .expires_at_unix_sec
             .is_some_and(|exp| exp <= now + 60);
         if !needs_refresh {
+            ensure_required_scopes(&tokens.granted_scopes, required_scopes)?;
             return Ok(tokens.access_token);
         }
 
@@ -465,50 +452,69 @@ impl OAuthManager {
             form.push(("client_secret", secret));
         }
 
+        let updated = self
+            .request_and_store_tokens(
+                &form,
+                tokens.granted_scopes,
+                Some(refresh_token.clone()),
+                |status, body| CoreError::AuthRequired {
+                    provider: "Google Workspace".to_owned(),
+                    detail: format!("Google token refresh failed (HTTP {status}): {body}"),
+                },
+            )
+            .await?;
+        ensure_required_scopes(&updated.granted_scopes, required_scopes)?;
+        Ok(updated.access_token)
+    }
+
+    async fn request_and_store_tokens(
+        &self,
+        form: &[(&str, &str)],
+        fallback_scopes: Vec<String>,
+        existing_refresh: Option<String>,
+        map_http_error: impl Fn(u16, &str) -> CoreError,
+    ) -> CoreResult<StoredGoogleTokens> {
         let resp = self
             .http
             .post(&self.token_endpoint)
-            .form(&form)
+            .timeout(REQUEST_TIMEOUT)
+            .form(form)
             .send()
             .await
             .map_err(|e| CoreError::OAuth {
-                reason: format!("token refresh network error: {e}"),
+                reason: format!("token request network error: {e}"),
             })?;
         let status = resp.status();
         let body = resp.text().await.unwrap_or_default();
         if !status.is_success() {
-            return Err(CoreError::AuthRequired {
-                provider: "Google Workspace".to_owned(),
-                detail: format!(
-                    "Google token refresh failed (HTTP {}): {}",
-                    status.as_u16(),
-                    body
-                ),
-            });
+            return Err(map_http_error(status.as_u16(), &body));
         }
 
-        let refreshed: TokenEndpointResponse =
+        let parsed: TokenEndpointResponse =
             serde_json::from_str(&body).map_err(|e| CoreError::OAuth {
-                reason: format!("invalid refresh JSON: {e}"),
+                reason: format!("invalid token JSON: {e}"),
             })?;
-        let updated = StoredGoogleTokens {
-            access_token: refreshed.access_token.clone(),
-            refresh_token: refreshed.refresh_token.or(Some(refresh_token)),
-            expires_at_unix_sec: refreshed
-                .expires_in
-                .map(|secs| Utc::now().timestamp() + secs.max(0)),
-            granted_scopes: refreshed
-                .scope
-                .map(|s| s.split_whitespace().map(str::to_owned).collect())
-                .unwrap_or(tokens.granted_scopes),
+        let granted_scopes = parsed
+            .scope
+            .map(|s| s.split_whitespace().map(str::to_owned).collect())
+            .unwrap_or(fallback_scopes);
+        let expires_at_unix_sec = parsed
+            .expires_in
+            .map(|secs| Utc::now().timestamp() + secs.max(0));
+
+        let stored = StoredGoogleTokens {
+            access_token: parsed.access_token,
+            refresh_token: parsed.refresh_token.or(existing_refresh),
+            expires_at_unix_sec,
+            granted_scopes,
         };
-        self.store_tokens(&updated)?;
-        Ok(refreshed.access_token)
+        self.store_tokens(&stored)?;
+        Ok(stored)
     }
 
     pub(crate) fn get_named_bearer_token(&self, secret_name: &str) -> CoreResult<String> {
         let key = format!("bearer:{}", secret_name.trim());
-        let val = self
+        let raw = self
             .secrets
             .get_secret(key)?
             .map(|s| s.trim().to_owned())
@@ -519,10 +525,7 @@ impl OAuthManager {
                     "Bearer token '{secret_name}' is not configured in Android Keystore."
                 ),
             })?;
-        if !val.bytes().all(|b| (0x21..=0x7E).contains(&b)) {
-            return Err(CoreError::InvalidApiKey);
-        }
-        Ok(val)
+        validate_ascii_token(&raw)
     }
 
     fn load_client_config(&self) -> CoreResult<Option<GoogleOAuthClientConfig>> {
@@ -562,6 +565,33 @@ impl OAuthManager {
     }
 }
 
+fn scope_satisfied(granted: &[String], required: &str) -> bool {
+    granted.iter().any(|scope| {
+        scope == required
+            || (scope == CALENDAR_FULL_SCOPE
+                && (required == CALENDAR_READONLY_SCOPE || required == CALENDAR_EVENTS_SCOPE))
+            || (scope == DRIVE_FULL_SCOPE && required == DRIVE_READONLY_SCOPE)
+    })
+}
+
+fn ensure_required_scopes(granted: &[String], required: &[String]) -> CoreResult<()> {
+    let missing: Vec<&str> = required
+        .iter()
+        .map(String::as_str)
+        .filter(|scope| !scope_satisfied(granted, scope))
+        .collect();
+    if missing.is_empty() {
+        return Ok(());
+    }
+    Err(CoreError::AuthRequired {
+        provider: "Google Workspace".to_owned(),
+        detail: format!(
+            "Google Workspace OAuth is missing required scope(s): {}. Sign in again from Google Workspace settings to grant them.",
+            missing.join(", ")
+        ),
+    })
+}
+
 fn generate_random_url_safe(byte_len: usize) -> CoreResult<String> {
     let rng = SystemRandom::new();
     let mut bytes = vec![0u8; byte_len];
@@ -585,4 +615,145 @@ async fn write_html_response(
         html.len()
     );
     socket.write_all(resp.as_bytes()).await
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use super::*;
+
+    #[derive(Default)]
+    struct MemorySecretStore {
+        map: StdMutex<HashMap<String, String>>,
+    }
+
+    impl SecretStore for MemorySecretStore {
+        fn get_secret(&self, key: String) -> Result<Option<String>, CoreError> {
+            Ok(self.map.lock().unwrap().get(&key).cloned())
+        }
+
+        fn set_secret(&self, key: String, value: Option<String>) -> Result<(), CoreError> {
+            let mut guard = self.map.lock().unwrap();
+            match value {
+                Some(v) => {
+                    guard.insert(key, v);
+                }
+                None => {
+                    guard.remove(&key);
+                }
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn scope_satisfied_handles_exact_and_umbrella_scopes() {
+        let granted = vec![
+            CALENDAR_FULL_SCOPE.to_owned(),
+            DRIVE_FULL_SCOPE.to_owned(),
+        ];
+        assert!(scope_satisfied(&granted, CALENDAR_READONLY_SCOPE));
+        assert!(scope_satisfied(&granted, CALENDAR_EVENTS_SCOPE));
+        assert!(scope_satisfied(&granted, DRIVE_READONLY_SCOPE));
+        assert!(!scope_satisfied(&granted, "https://www.googleapis.com/auth/tasks"));
+    }
+
+    #[tokio::test]
+    async fn missing_required_scope_returns_auth_required() {
+        let manager = OAuthManager::new(
+            Client::new(),
+            Arc::new(MemorySecretStore::default()),
+            None,
+            None,
+        );
+        manager
+            .save_manual_access_token(
+                "ya29.token".into(),
+                None,
+                vec![CALENDAR_READONLY_SCOPE.into()],
+            )
+            .unwrap();
+
+        let err = manager
+            .valid_google_access_token(&[
+                CALENDAR_EVENTS_SCOPE.into(),
+                DRIVE_READONLY_SCOPE.into(),
+            ])
+            .await
+            .unwrap_err();
+        match err {
+            CoreError::AuthRequired { detail, .. } => {
+                assert!(detail.contains(CALENDAR_EVENTS_SCOPE));
+                assert!(detail.contains(DRIVE_READONLY_SCOPE));
+            }
+            other => panic!("expected AuthRequired, got {other:?}"),
+        }
+
+        manager
+            .save_manual_access_token(
+                "ya29.umbrella".into(),
+                None,
+                vec![CALENDAR_FULL_SCOPE.into(), DRIVE_FULL_SCOPE.into()],
+            )
+            .unwrap();
+        let token = manager
+            .valid_google_access_token(&[
+                CALENDAR_READONLY_SCOPE.into(),
+                CALENDAR_EVENTS_SCOPE.into(),
+                DRIVE_READONLY_SCOPE.into(),
+            ])
+            .await
+            .unwrap();
+        assert_eq!(token, "ya29.umbrella");
+    }
+
+    #[tokio::test]
+    async fn cancel_loopback_flow_cancels_active_flow() {
+        let manager = Arc::new(OAuthManager::new(
+            Client::new(),
+            Arc::new(MemorySecretStore::default()),
+            None,
+            None,
+        ));
+        manager
+            .save_client_config(GoogleOAuthClientConfig {
+                client_id: "12345-test.apps.googleusercontent.com".into(),
+                client_secret: None,
+            })
+            .unwrap();
+        let (_flow, rx) = manager
+            .start_loopback_flow(vec![CALENDAR_READONLY_SCOPE.into()])
+            .await
+            .unwrap();
+        manager.cancel_loopback_flow();
+        let outcome = rx.await.unwrap();
+        match outcome {
+            Err(CoreError::OAuth { reason }) => {
+                assert!(reason.contains("cancelled"), "unexpected reason: {reason}");
+            }
+            Ok(_) => panic!("expected cancelled flow error"),
+            Err(other) => panic!("expected cancelled flow error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn client_id_preview_is_utf8_safe() {
+        let manager = OAuthManager::new(
+            Client::new(),
+            Arc::new(MemorySecretStore::default()),
+            None,
+            None,
+        );
+        let client_id = "クライアントID-12345678901234567890".to_owned();
+        manager
+            .save_client_config(GoogleOAuthClientConfig {
+                client_id,
+                client_secret: None,
+            })
+            .unwrap();
+        let preview = manager.get_status().unwrap().client_id_preview.unwrap();
+        assert!(preview.ends_with('…'));
+        assert_eq!(preview.chars().count(), 19);
+    }
 }

@@ -11,6 +11,10 @@ pub struct Skill {
     pub id: String,
     pub name: String,
     pub description: String,
+    #[serde(default)]
+    pub name_en: Option<String>,
+    #[serde(default)]
+    pub description_en: Option<String>,
     /// Markdown body injected into the system prompt when active.
     pub instructions_markdown: String,
     pub tools: Vec<ToolSpec>,
@@ -24,6 +28,10 @@ pub struct SkillSummary {
     pub id: String,
     pub name: String,
     pub description: String,
+    #[serde(default)]
+    pub name_en: Option<String>,
+    #[serde(default)]
+    pub description_en: Option<String>,
     pub tool_names: Vec<String>,
     pub source: SkillSource,
 }
@@ -34,6 +42,10 @@ pub struct SkillTemplateInfo {
     pub id: String,
     pub name: String,
     pub description: String,
+    #[serde(default)]
+    pub name_en: Option<String>,
+    #[serde(default)]
+    pub description_en: Option<String>,
     pub tool_names: Vec<String>,
     pub auth_requirement: String,
     pub raw_markdown: String,
@@ -63,6 +75,10 @@ struct SkillFrontmatter {
     #[serde(default)]
     description: String,
     #[serde(default)]
+    name_en: Option<String>,
+    #[serde(default)]
+    description_en: Option<String>,
+    #[serde(default)]
     tools: Vec<ToolSpec>,
     #[serde(default)]
     model_hint: Option<ModelHint>,
@@ -74,6 +90,8 @@ impl Skill {
             id: self.id.clone(),
             name: self.name.clone(),
             description: self.description.clone(),
+            name_en: self.name_en.clone(),
+            description_en: self.description_en.clone(),
             tool_names: self.tools.iter().map(|t| t.name.clone()).collect(),
             source: self.source,
         }
@@ -107,7 +125,6 @@ impl Skill {
                         };
                         format!("{:?} {} ({auth_label})", config.method, config.url_template)
                     }
-                    ToolKind::HostBridge { capability } => format!("android:{capability}"),
                 };
                 lines.push(format!("  - {} -> {} [{:?}]", tool.name, target, tool.approval));
             }
@@ -144,13 +161,8 @@ pub fn installable_skill_templates() -> Vec<SkillTemplateInfo> {
                 .expect("built-in skill template must be valid SKILL.md");
             let mut auth_reqs = Vec::new();
             for tool in &parsed.tools {
-                match &tool.kind {
-                    ToolKind::HostBridge { capability } if capability.starts_with("calendar.") => {
-                        if !auth_reqs.contains(&"Android Calendar Permission") {
-                            auth_reqs.push("Android Calendar Permission");
-                        }
-                    }
-                    ToolKind::HttpEndpoint { config } => match &config.auth {
+                if let ToolKind::HttpEndpoint { config } = &tool.kind {
+                    match &config.auth {
                         HttpAuth::GoogleOAuth { .. } => {
                             if !auth_reqs.contains(&"Google Workspace OAuth") {
                                 auth_reqs.push("Google Workspace OAuth");
@@ -162,8 +174,7 @@ pub fn installable_skill_templates() -> Vec<SkillTemplateInfo> {
                             }
                         }
                         HttpAuth::None => {}
-                    },
-                    _ => {}
+                    }
                 }
             }
             let auth_requirement = if auth_reqs.is_empty() {
@@ -175,6 +186,8 @@ pub fn installable_skill_templates() -> Vec<SkillTemplateInfo> {
                 id: parsed.id,
                 name: parsed.name,
                 description: parsed.description,
+                name_en: parsed.name_en,
+                description_en: parsed.description_en,
                 tool_names: parsed.tools.into_iter().map(|t| t.name).collect(),
                 auth_requirement,
                 raw_markdown: raw.to_owned(),
@@ -245,10 +258,21 @@ pub fn parse_skill_markdown(raw_markdown: &str, source: SkillSource) -> CoreResu
         validated_tools.push(tool);
     }
 
+    let name_en = frontmatter
+        .name_en
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+    let description_en = frontmatter
+        .description_en
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+
     Ok(Skill {
         id,
         name,
         description: frontmatter.description.trim().to_owned(),
+        name_en,
+        description_en,
         instructions_markdown: markdown_body.trim().to_owned(),
         tools: validated_tools,
         model_hint: frontmatter.model_hint,

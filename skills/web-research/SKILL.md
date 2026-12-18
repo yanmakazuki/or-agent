@@ -2,6 +2,8 @@
 id: web-research
 name: Webリサーチ
 description: Web検索とURL本文取得を組み合わせて最新情報を根拠付きで調査するスキル
+name_en: Web Research
+description_en: Research current information with cited sources by combining web search and URL content fetching.
 model_hint:
   preferred_models:
     - anthropic/claude-sonnet-4.5

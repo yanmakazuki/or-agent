@@ -40,9 +40,6 @@ pub enum CoreError {
     #[error("Storage failure: {reason}")]
     Storage { reason: String },
 
-    #[error("Host bridge failure: {reason}")]
-    HostBridge { reason: String },
-
     #[error("Authentication required for {provider}: {detail}")]
     AuthRequired { provider: String, detail: String },
 

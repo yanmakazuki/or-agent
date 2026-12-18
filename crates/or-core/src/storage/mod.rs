@@ -1,8 +1,8 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 
 use chrono::Utc;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, params, params_from_iter};
 use uuid::Uuid;
 
 use crate::domain::conversation::{ConversationSummary, MessageRecord, MessageRole};
@@ -13,6 +13,27 @@ use crate::error::{CoreError, CoreResult};
 
 pub(crate) const DEFAULT_CONVERSATION_TITLE: &str = "新しいチャット";
 
+impl From<rusqlite::Error> for CoreError {
+    fn from(error: rusqlite::Error) -> Self {
+        CoreError::Storage {
+            reason: error.to_string(),
+        }
+    }
+}
+
+fn storage_err(error: impl std::fmt::Display) -> CoreError {
+    CoreError::Storage {
+        reason: error.to_string(),
+    }
+}
+
+fn sql_placeholders(count: usize) -> String {
+    (1..=count)
+        .map(|index| format!("?{index}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 /// Internal SQLite persistence boundary owning model catalog cache, skills, and conversation history.
 /// OpenRouter API keys are intentionally excluded from SQLite and live in `SecretStore` (Android Keystore).
 pub(crate) struct Storage {
@@ -22,13 +43,10 @@ pub(crate) struct Storage {
 impl Storage {
     pub(crate) fn open(db_path: &str) -> CoreResult<Self> {
         let conn = if db_path == ":memory:" {
-            Connection::open_in_memory()
+            Connection::open_in_memory()?
         } else {
-            Connection::open(db_path)
-        }
-        .map_err(|e| CoreError::Storage {
-            reason: e.to_string(),
-        })?;
+            Connection::open(db_path)?
+        };
 
         let storage = Self {
             conn: Mutex::new(conn),
@@ -76,20 +94,14 @@ impl Storage {
             );
             CREATE INDEX IF NOT EXISTS idx_messages_conv_seq ON messages(conversation_id, seq);
             ",
-        )
-        .map_err(|e| CoreError::Storage {
-            reason: e.to_string(),
-        })?;
+        )?;
         Ok(())
     }
 
     fn seed_default_models_if_empty(&self) -> CoreResult<()> {
         let count: i64 = {
             let conn = self.lock_conn()?;
-            conn.query_row("SELECT COUNT(*) FROM models", [], |row| row.get(0))
-                .map_err(|e| CoreError::Storage {
-                    reason: e.to_string(),
-                })?
+            conn.query_row("SELECT COUNT(*) FROM models", [], |row| row.get(0))?
         };
         if count > 0 {
             return Ok(());
@@ -174,76 +186,51 @@ impl Storage {
     }
 
     fn lock_conn(&self) -> CoreResult<std::sync::MutexGuard<'_, Connection>> {
-        self.conn.lock().map_err(|e| CoreError::Storage {
-            reason: e.to_string(),
-        })
+        self.conn.lock().map_err(storage_err)
     }
 
     pub(crate) fn upsert_models(&self, models: &[ModelSpec]) -> CoreResult<()> {
         let mut conn = self.lock_conn()?;
-        let tx = conn.transaction().map_err(|e| CoreError::Storage {
-            reason: e.to_string(),
-        })?;
+        let tx = conn.transaction()?;
 
         let pinned_ids: HashSet<String> = {
-            let mut stmt = tx
-                .prepare("SELECT id FROM models WHERE is_pinned = 1")
-                .map_err(|e| CoreError::Storage {
-                    reason: e.to_string(),
-                })?;
-            let rows = stmt
-                .query_map([], |row| row.get::<_, String>(0))
-                .map_err(|e| CoreError::Storage {
-                    reason: e.to_string(),
-                })?;
+            let mut stmt = tx.prepare("SELECT id FROM models WHERE is_pinned = 1")?;
+            let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
             rows.filter_map(Result::ok).collect()
         };
 
         let now = Utc::now().timestamp_millis();
         {
-            let mut stmt = tx
-                .prepare(
-                    "INSERT INTO models (id, payload_json, is_pinned, updated_at_ms)
-                     VALUES (?1, ?2, ?3, ?4)
-                     ON CONFLICT(id) DO UPDATE SET
-                        payload_json = excluded.payload_json,
-                        is_pinned = models.is_pinned,
-                        updated_at_ms = excluded.updated_at_ms",
-                )
-                .map_err(|e| CoreError::Storage {
-                    reason: e.to_string(),
-                })?;
+            let mut stmt = tx.prepare(
+                "INSERT INTO models (id, payload_json, is_pinned, updated_at_ms)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(id) DO UPDATE SET
+                    payload_json = excluded.payload_json,
+                    is_pinned = models.is_pinned,
+                    updated_at_ms = excluded.updated_at_ms",
+            )?;
 
             for model in models {
                 let mut normalized = model.clone();
                 normalized.is_pinned = pinned_ids.contains(&model.id) || model.is_pinned;
-                let json = serde_json::to_string(&normalized).map_err(|e| CoreError::Storage {
-                    reason: e.to_string(),
-                })?;
+                let json = serde_json::to_string(&normalized).map_err(storage_err)?;
                 stmt.execute(params![
                     normalized.id,
                     json,
                     i32::from(normalized.is_pinned),
                     now
-                ])
-                .map_err(|e| CoreError::Storage {
-                    reason: e.to_string(),
-                })?;
+                ])?;
             }
         }
 
-        tx.commit().map_err(|e| CoreError::Storage {
-            reason: e.to_string(),
-        })
+        tx.commit()?;
+        Ok(())
     }
 
     pub(crate) fn query_models(&self, filter: &ModelFilter) -> CoreResult<Vec<ModelSpec>> {
         let conn = self.lock_conn()?;
-        let mut stmt = conn
-            .prepare("SELECT payload_json, is_pinned FROM models ORDER BY is_pinned DESC, id ASC")
-            .map_err(|e| CoreError::Storage {
-                reason: e.to_string(),
-            })?;
+        let mut stmt =
+            conn.prepare("SELECT payload_json, is_pinned FROM models ORDER BY is_pinned DESC, id ASC")?;
 
         let query_lower = filter
             .query
@@ -252,23 +239,14 @@ impl Storage {
             .filter(|q| !q.is_empty())
             .map(str::to_lowercase);
 
-        let rows = stmt
-            .query_map([], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, i32>(1)? != 0))
-            })
-            .map_err(|e| CoreError::Storage {
-                reason: e.to_string(),
-            })?;
+        let rows = stmt.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i32>(1)? != 0))
+        })?;
 
         let mut results = Vec::new();
         for row in rows {
-            let (json, is_pinned) = row.map_err(|e| CoreError::Storage {
-                reason: e.to_string(),
-            })?;
-            let mut spec: ModelSpec =
-                serde_json::from_str(&json).map_err(|e| CoreError::Storage {
-                    reason: e.to_string(),
-                })?;
+            let (json, is_pinned) = row?;
+            let mut spec: ModelSpec = serde_json::from_str(&json).map_err(storage_err)?;
             spec.is_pinned = is_pinned;
 
             if filter.pinned_only && !spec.is_pinned {
@@ -305,17 +283,11 @@ impl Storage {
                 params![model_id],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
-            .optional()
-            .map_err(|e| CoreError::Storage {
-                reason: e.to_string(),
-            })?;
+            .optional()?;
 
         match row {
             Some((json, pinned)) => {
-                let mut spec: ModelSpec =
-                    serde_json::from_str(&json).map_err(|e| CoreError::Storage {
-                        reason: e.to_string(),
-                    })?;
+                let mut spec: ModelSpec = serde_json::from_str(&json).map_err(storage_err)?;
                 spec.is_pinned = pinned != 0;
                 Ok(Some(spec))
             }
@@ -325,14 +297,10 @@ impl Storage {
 
     pub(crate) fn set_model_pinned(&self, model_id: &str, pinned: bool) -> CoreResult<()> {
         let conn = self.lock_conn()?;
-        let updated = conn
-            .execute(
-                "UPDATE models SET is_pinned = ?1 WHERE id = ?2",
-                params![i32::from(pinned), model_id],
-            )
-            .map_err(|e| CoreError::Storage {
-                reason: e.to_string(),
-            })?;
+        let updated = conn.execute(
+            "UPDATE models SET is_pinned = ?1 WHERE id = ?2",
+            params![i32::from(pinned), model_id],
+        )?;
         if updated == 0 {
             return Err(CoreError::ModelNotFound {
                 model_id: model_id.to_owned(),
@@ -343,9 +311,7 @@ impl Storage {
 
     pub(crate) fn upsert_skill(&self, skill: &Skill) -> CoreResult<()> {
         let conn = self.lock_conn()?;
-        let json = serde_json::to_string(skill).map_err(|e| CoreError::Storage {
-            reason: e.to_string(),
-        })?;
+        let json = serde_json::to_string(skill).map_err(storage_err)?;
         let now = Utc::now().timestamp_millis();
         conn.execute(
             "INSERT INTO skills (id, payload_json, updated_at_ms)
@@ -354,34 +320,19 @@ impl Storage {
                 payload_json = excluded.payload_json,
                 updated_at_ms = excluded.updated_at_ms",
             params![skill.id, json, now],
-        )
-        .map_err(|e| CoreError::Storage {
-            reason: e.to_string(),
-        })?;
+        )?;
         Ok(())
     }
 
     pub(crate) fn list_skills(&self) -> CoreResult<Vec<Skill>> {
         let conn = self.lock_conn()?;
-        let mut stmt = conn
-            .prepare("SELECT payload_json FROM skills ORDER BY id ASC")
-            .map_err(|e| CoreError::Storage {
-                reason: e.to_string(),
-            })?;
-        let rows = stmt
-            .query_map([], |row| row.get::<_, String>(0))
-            .map_err(|e| CoreError::Storage {
-                reason: e.to_string(),
-            })?;
+        let mut stmt = conn.prepare("SELECT payload_json FROM skills ORDER BY id ASC")?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
 
         let mut skills = Vec::new();
         for row in rows {
-            let json = row.map_err(|e| CoreError::Storage {
-                reason: e.to_string(),
-            })?;
-            let skill: Skill = serde_json::from_str(&json).map_err(|e| CoreError::Storage {
-                reason: e.to_string(),
-            })?;
+            let json = row?;
+            let skill: Skill = serde_json::from_str(&json).map_err(storage_err)?;
             skills.push(skill);
         }
         skills.sort_by(|a, b| a.name.cmp(&b.name));
@@ -392,79 +343,84 @@ impl Storage {
         if ids.is_empty() {
             return Ok(Vec::new());
         }
-        let all = self.list_skills()?;
-        let mut ordered = Vec::with_capacity(ids.len());
-        for wanted in ids {
-            if let Some(found) = all.iter().find(|s| &s.id == wanted) {
-                ordered.push(found.clone());
-            }
+        let conn = self.lock_conn()?;
+        let sql = format!(
+            "SELECT payload_json FROM skills WHERE id IN ({})",
+            sql_placeholders(ids.len())
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(params_from_iter(ids.iter().map(String::as_str)), |row| {
+            row.get::<_, String>(0)
+        })?;
+
+        let mut by_id = HashMap::with_capacity(ids.len());
+        for row in rows {
+            let json = row?;
+            let skill: Skill = serde_json::from_str(&json).map_err(storage_err)?;
+            by_id.insert(skill.id.clone(), skill);
         }
-        Ok(ordered)
+        Ok(ids
+            .iter()
+            .filter_map(|id| by_id.get(id).cloned())
+            .collect())
     }
 
     pub(crate) fn delete_skill(&self, skill_id: &str) -> CoreResult<()> {
         let mut conn = self.lock_conn()?;
-        let tx = conn.transaction().map_err(|e| CoreError::Storage {
-            reason: e.to_string(),
-        })?;
+        let tx = conn.transaction()?;
 
-        let deleted = tx
-            .execute("DELETE FROM skills WHERE id = ?1", params![skill_id])
-            .map_err(|e| CoreError::Storage {
-                reason: e.to_string(),
-            })?;
+        let deleted = tx.execute("DELETE FROM skills WHERE id = ?1", params![skill_id])?;
         if deleted == 0 {
             return Err(CoreError::SkillNotFound {
                 skill_id: skill_id.to_owned(),
             });
         }
 
-        // Prune deleted skill id from all conversations' active_skill_ids_json.
+        let removed: HashSet<&str> = HashSet::from([skill_id]);
+        Self::prune_removed_skill_ids(&tx, &removed)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Removes preset skills by ID (ignoring IDs that are not installed) and prunes them from conversations.
+    pub(crate) fn purge_skills(&self, skill_ids: &[&str]) -> CoreResult<()> {
+        if skill_ids.is_empty() {
+            return Ok(());
+        }
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction()?;
+        let sql = format!(
+            "DELETE FROM skills WHERE id IN ({})",
+            sql_placeholders(skill_ids.len())
+        );
+        tx.execute(&sql, params_from_iter(skill_ids.iter().copied()))?;
+        let removed: HashSet<&str> = skill_ids.iter().copied().collect();
+        Self::prune_removed_skill_ids(&tx, &removed)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn prune_removed_skill_ids(
+        tx: &Transaction<'_>,
+        removed_ids: &HashSet<&str>,
+    ) -> CoreResult<()> {
         let conv_rows: Vec<(String, String)> = {
-            let mut stmt = tx
-                .prepare("SELECT id, active_skill_ids_json FROM conversations")
-                .map_err(|e| CoreError::Storage {
-                    reason: e.to_string(),
-                })?;
-            let mapped = stmt
-                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
-                .map_err(|e| CoreError::Storage {
-                    reason: e.to_string(),
-                })?;
-            mapped.filter_map(Result::ok).collect()
+            let mut stmt = tx.prepare("SELECT id, active_skill_ids_json FROM conversations")?;
+            let mapped = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            mapped.collect::<rusqlite::Result<Vec<_>>>()?
         };
 
         for (conv_id, active_json) in conv_rows {
             if let Ok(mut active_ids) = serde_json::from_str::<Vec<String>>(&active_json) {
                 let before = active_ids.len();
-                active_ids.retain(|id| id != skill_id);
+                active_ids.retain(|id| !removed_ids.contains(id.as_str()));
                 if active_ids.len() != before {
-                    let updated_json =
-                        serde_json::to_string(&active_ids).map_err(|e| CoreError::Storage {
-                            reason: e.to_string(),
-                        })?;
+                    let updated_json = serde_json::to_string(&active_ids).map_err(storage_err)?;
                     tx.execute(
                         "UPDATE conversations SET active_skill_ids_json = ?1 WHERE id = ?2",
                         params![updated_json, conv_id],
-                    )
-                    .map_err(|e| CoreError::Storage {
-                        reason: e.to_string(),
-                    })?;
+                    )?;
                 }
-            }
-        }
-
-        tx.commit().map_err(|e| CoreError::Storage {
-            reason: e.to_string(),
-        })
-    }
-
-    /// Removes preset skills by ID (ignoring IDs that are not installed) and prunes them from conversations.
-    pub(crate) fn purge_skills(&self, skill_ids: &[&str]) -> CoreResult<()> {
-        for skill_id in skill_ids {
-            match self.delete_skill(skill_id) {
-                Ok(()) | Err(CoreError::SkillNotFound { .. }) => {}
-                Err(err) => return Err(err),
             }
         }
         Ok(())
@@ -472,27 +428,17 @@ impl Storage {
 
     pub(crate) fn list_conversations(&self) -> CoreResult<Vec<ConversationSummary>> {
         let conn = self.lock_conn()?;
-        let mut stmt = conn
-            .prepare(
-                "SELECT id, title, model_id, active_skill_ids_json, web_search_json, updated_at_ms
-                 FROM conversations
-                 ORDER BY updated_at_ms DESC",
-            )
-            .map_err(|e| CoreError::Storage {
-                reason: e.to_string(),
-            })?;
+        let mut stmt = conn.prepare(
+            "SELECT id, title, model_id, active_skill_ids_json, web_search_json, updated_at_ms
+             FROM conversations
+             ORDER BY updated_at_ms DESC",
+        )?;
 
-        let rows = stmt
-            .query_map([], Self::decode_conversation_row)
-            .map_err(|e| CoreError::Storage {
-                reason: e.to_string(),
-            })?;
+        let rows = stmt.query_map([], Self::decode_conversation_row)?;
 
         let mut list = Vec::new();
         for row in rows {
-            list.push(row.map_err(|e| CoreError::Storage {
-                reason: e.to_string(),
-            })?);
+            list.push(row?);
         }
         Ok(list)
     }
@@ -509,10 +455,7 @@ impl Storage {
             params![conversation_id],
             Self::decode_conversation_row,
         )
-        .optional()
-        .map_err(|e| CoreError::Storage {
-            reason: e.to_string(),
-        })?
+        .optional()?
         .ok_or_else(|| CoreError::ConversationNotFound {
             conversation_id: conversation_id.to_owned(),
         })
@@ -548,13 +491,8 @@ impl Storage {
         let conn = self.lock_conn()?;
         let id = Uuid::new_v4().to_string();
         let now = Utc::now().timestamp_millis();
-        let skills_json =
-            serde_json::to_string(active_skill_ids).map_err(|e| CoreError::Storage {
-                reason: e.to_string(),
-            })?;
-        let web_json = serde_json::to_string(&web_search).map_err(|e| CoreError::Storage {
-            reason: e.to_string(),
-        })?;
+        let skills_json = serde_json::to_string(active_skill_ids).map_err(storage_err)?;
+        let web_json = serde_json::to_string(&web_search).map_err(storage_err)?;
 
         conn.execute(
             "INSERT INTO conversations (id, title, model_id, active_skill_ids_json, web_search_json, updated_at_ms)
@@ -567,10 +505,7 @@ impl Storage {
                 web_json,
                 now
             ],
-        )
-        .map_err(|e| CoreError::Storage {
-            reason: e.to_string(),
-        })?;
+        )?;
 
         Ok(ConversationSummary {
             id,
@@ -584,14 +519,10 @@ impl Storage {
 
     pub(crate) fn delete_conversation(&self, conversation_id: &str) -> CoreResult<()> {
         let conn = self.lock_conn()?;
-        let deleted = conn
-            .execute(
-                "DELETE FROM conversations WHERE id = ?1",
-                params![conversation_id],
-            )
-            .map_err(|e| CoreError::Storage {
-                reason: e.to_string(),
-            })?;
+        let deleted = conn.execute(
+            "DELETE FROM conversations WHERE id = ?1",
+            params![conversation_id],
+        )?;
         if deleted == 0 {
             return Err(CoreError::ConversationNotFound {
                 conversation_id: conversation_id.to_owned(),
@@ -607,35 +538,45 @@ impl Storage {
         active_skill_ids: Option<&[String]>,
         web_search: Option<WebSearchConfig>,
     ) -> CoreResult<ConversationSummary> {
-        let current = self.load_conversation_meta(conversation_id)?;
-        let next_model = model_id.unwrap_or(&current.model_id);
-        let next_skills = active_skill_ids.unwrap_or(&current.active_skill_ids);
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction()?;
+        let current = tx
+            .query_row(
+                "SELECT id, title, model_id, active_skill_ids_json, web_search_json, updated_at_ms
+                 FROM conversations
+                 WHERE id = ?1",
+                params![conversation_id],
+                Self::decode_conversation_row,
+            )
+            .optional()?
+            .ok_or_else(|| CoreError::ConversationNotFound {
+                conversation_id: conversation_id.to_owned(),
+            })?;
+        let next_model = model_id
+            .map(str::to_owned)
+            .unwrap_or_else(|| current.model_id.clone());
+        let next_skills = active_skill_ids
+            .map(<[String]>::to_vec)
+            .unwrap_or_else(|| current.active_skill_ids.clone());
         let next_web = web_search.unwrap_or(current.web_search);
         let now = Utc::now().timestamp_millis();
 
-        let skills_json = serde_json::to_string(next_skills).map_err(|e| CoreError::Storage {
-            reason: e.to_string(),
-        })?;
-        let web_json = serde_json::to_string(&next_web).map_err(|e| CoreError::Storage {
-            reason: e.to_string(),
-        })?;
+        let skills_json = serde_json::to_string(&next_skills).map_err(storage_err)?;
+        let web_json = serde_json::to_string(&next_web).map_err(storage_err)?;
 
-        let conn = self.lock_conn()?;
-        conn.execute(
+        tx.execute(
             "UPDATE conversations
              SET model_id = ?1, active_skill_ids_json = ?2, web_search_json = ?3, updated_at_ms = ?4
              WHERE id = ?5",
-            params![next_model, skills_json, web_json, now, conversation_id],
-        )
-        .map_err(|e| CoreError::Storage {
-            reason: e.to_string(),
-        })?;
+            params![&next_model, &skills_json, &web_json, now, conversation_id],
+        )?;
+        tx.commit()?;
 
         Ok(ConversationSummary {
             id: current.id,
             title: current.title,
-            model_id: next_model.to_owned(),
-            active_skill_ids: next_skills.to_vec(),
+            model_id: next_model,
+            active_skill_ids: next_skills,
             web_search: next_web,
             updated_at_unix_ms: now,
         })
@@ -643,32 +584,19 @@ impl Storage {
 
     pub(crate) fn load_messages(&self, conversation_id: &str) -> CoreResult<Vec<MessageRecord>> {
         let conn = self.lock_conn()?;
-        let mut stmt = conn
-            .prepare(
-                "SELECT payload_json
-                 FROM messages
-                 WHERE conversation_id = ?1
-                 ORDER BY seq ASC",
-            )
-            .map_err(|e| CoreError::Storage {
-                reason: e.to_string(),
-            })?;
+        let mut stmt = conn.prepare(
+            "SELECT payload_json
+             FROM messages
+             WHERE conversation_id = ?1
+             ORDER BY seq ASC",
+        )?;
 
-        let rows = stmt
-            .query_map(params![conversation_id], |r| r.get::<_, String>(0))
-            .map_err(|e| CoreError::Storage {
-                reason: e.to_string(),
-            })?;
+        let rows = stmt.query_map(params![conversation_id], |r| r.get::<_, String>(0))?;
 
         let mut messages = Vec::new();
         for row in rows {
-            let json = row.map_err(|e| CoreError::Storage {
-                reason: e.to_string(),
-            })?;
-            let msg: MessageRecord =
-                serde_json::from_str(&json).map_err(|e| CoreError::Storage {
-                    reason: e.to_string(),
-                })?;
+            let json = row?;
+            let msg: MessageRecord = serde_json::from_str(&json).map_err(storage_err)?;
             messages.push(msg);
         }
         Ok(messages)
@@ -680,9 +608,7 @@ impl Storage {
         message: &MessageRecord,
     ) -> CoreResult<()> {
         let mut conn = self.lock_conn()?;
-        let tx = conn.transaction().map_err(|e| CoreError::Storage {
-            reason: e.to_string(),
-        })?;
+        let tx = conn.transaction()?;
 
         let current_title: String = tx
             .query_row(
@@ -690,27 +616,18 @@ impl Storage {
                 params![conversation_id],
                 |r| r.get(0),
             )
-            .optional()
-            .map_err(|e| CoreError::Storage {
-                reason: e.to_string(),
-            })?
+            .optional()?
             .ok_or_else(|| CoreError::ConversationNotFound {
                 conversation_id: conversation_id.to_owned(),
             })?;
 
-        let next_seq: i64 = tx
-            .query_row(
-                "SELECT COALESCE(MAX(seq), 0) + 1 FROM messages WHERE conversation_id = ?1",
-                params![conversation_id],
-                |r| r.get(0),
-            )
-            .map_err(|e| CoreError::Storage {
-                reason: e.to_string(),
-            })?;
+        let next_seq: i64 = tx.query_row(
+            "SELECT COALESCE(MAX(seq), 0) + 1 FROM messages WHERE conversation_id = ?1",
+            params![conversation_id],
+            |r| r.get(0),
+        )?;
 
-        let json = serde_json::to_string(message).map_err(|e| CoreError::Storage {
-            reason: e.to_string(),
-        })?;
+        let json = serde_json::to_string(message).map_err(storage_err)?;
 
         tx.execute(
             "INSERT INTO messages (id, conversation_id, seq, payload_json, created_at_ms)
@@ -722,10 +639,7 @@ impl Storage {
                 json,
                 message.created_at_unix_ms
             ],
-        )
-        .map_err(|e| CoreError::Storage {
-            reason: e.to_string(),
-        })?;
+        )?;
 
         let new_title = if current_title == DEFAULT_CONVERSATION_TITLE
             && message.role == MessageRole::User
@@ -739,14 +653,10 @@ impl Storage {
         tx.execute(
             "UPDATE conversations SET title = ?1, updated_at_ms = ?2 WHERE id = ?3",
             params![new_title, now, conversation_id],
-        )
-        .map_err(|e| CoreError::Storage {
-            reason: e.to_string(),
-        })?;
+        )?;
 
-        tx.commit().map_err(|e| CoreError::Storage {
-            reason: e.to_string(),
-        })
+        tx.commit()?;
+        Ok(())
     }
 }
 
@@ -762,5 +672,59 @@ fn derive_title_from_prompt(prompt: &str) -> String {
         format!("{truncated}…")
     } else {
         truncated
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::skill::{SkillSource, parse_skill_markdown};
+
+    fn make_skill(id: &str, name: &str) -> Skill {
+        parse_skill_markdown(
+            &format!("---\nid: {id}\nname: {name}\ndescription: desc\n---\nBody"),
+            SkillSource::UserImported,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn get_skills_by_ids_preserves_order_and_ignores_missing() {
+        let storage = Storage::open(":memory:").unwrap();
+        for (id, name) in [("a", "Alpha"), ("b", "Beta"), ("c", "Gamma")] {
+            storage.upsert_skill(&make_skill(id, name)).unwrap();
+        }
+        let ordered = storage
+            .get_skills_by_ids(&["c".into(), "missing".into(), "a".into()])
+            .unwrap();
+        let ids: Vec<&str> = ordered.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids, vec!["c", "a"]);
+    }
+
+    #[test]
+    fn purge_skills_deletes_and_prunes_conversations() {
+        let storage = Storage::open(":memory:").unwrap();
+        for (id, name) in [("a", "Alpha"), ("b", "Beta"), ("c", "Gamma")] {
+            storage.upsert_skill(&make_skill(id, name)).unwrap();
+        }
+        let conv = storage
+            .create_conversation(
+                "openrouter/auto",
+                &["a".into(), "b".into(), "c".into()],
+                WebSearchConfig::default(),
+            )
+            .unwrap();
+
+        storage.purge_skills(&["a", "c", "not-installed"]).unwrap();
+
+        let remaining: Vec<String> = storage
+            .list_skills()
+            .unwrap()
+            .into_iter()
+            .map(|s| s.id)
+            .collect();
+        assert_eq!(remaining, vec!["b"]);
+        let meta = storage.load_conversation_meta(&conv.id).unwrap();
+        assert_eq!(meta.active_skill_ids, vec!["b"]);
     }
 }

@@ -3,15 +3,31 @@ use serde_json::{Value, json};
 use crate::domain::skill::{
     Skill, SkillSource, installable_skill_templates, parse_skill_markdown,
 };
-use crate::domain::tool::{ApprovalPolicy, BuiltinTool, ToolKind, ToolSpec};
+use crate::domain::tool::ToolKind;
 use crate::error::{CoreError, CoreResult};
 use crate::oauth::OAuthManager;
+use crate::openrouter::FunctionToolDef;
 use crate::storage::Storage;
 
 pub(crate) const META_SKILL_ID: &str = "skill-manager";
-pub(crate) const TOOL_SKILL_CATALOG: &str = "skill_catalog";
-pub(crate) const TOOL_SKILL_INSTALL: &str = "skill_install";
-pub(crate) const TOOL_SKILL_SET_ENABLED: &str = "skill_set_enabled";
+
+#[allow(clippy::enum_variant_names)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MetaTool {
+    SkillCatalog,
+    SkillInstall,
+    SkillSetEnabled,
+}
+
+impl MetaTool {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::SkillCatalog => "skill_catalog",
+            Self::SkillInstall => "skill_install",
+            Self::SkillSetEnabled => "skill_set_enabled",
+        }
+    }
+}
 
 /// Concise base system guidance teaching the model how to inspect, install, or author skills from chat.
 pub(crate) const SKILL_MANAGER_SYSTEM_GUIDANCE: &str = "\
@@ -20,78 +36,68 @@ You can manage skills for this app when the user asks to install, create, or ena
 - Call `skill_install` with `template_id` when a matching template exists, or pass a complete `skill_markdown` (`---` YAML frontmatter + Markdown instructions) to create a new custom skill.
 - Once the user approves `skill_install` or `skill_set_enabled`, the skill's tools become immediately callable in your very next step within the same turn.";
 
-pub(crate) fn is_meta_tool(name: &str) -> bool {
-    matches!(
-        name,
-        TOOL_SKILL_CATALOG | TOOL_SKILL_INSTALL | TOOL_SKILL_SET_ENABLED
-    )
-}
-
-/// Synthetic `ToolSpec` definitions advertised to OpenRouter when client tool-calling is supported.
-pub(crate) fn meta_tool_specs() -> Vec<ToolSpec> {
+/// Meta-tool definitions advertised to OpenRouter when client tool-calling is supported.
+pub(crate) fn meta_tool_defs() -> Vec<(MetaTool, FunctionToolDef)> {
     vec![
-        ToolSpec {
-            name: TOOL_SKILL_CATALOG.to_owned(),
-            description: "List installed skills, installable Google Calendar / Google Workspace skill templates, available Android host capabilities, and OAuth status.".to_owned(),
-            parameters_json_schema: json!({
-                "type": "object",
-                "properties": {}
-            })
-            .to_string(),
-            approval: ApprovalPolicy::AlwaysAllow,
-            kind: ToolKind::Builtin {
-                builtin: BuiltinTool::CurrentTime,
+        (
+            MetaTool::SkillCatalog,
+            FunctionToolDef {
+                name: MetaTool::SkillCatalog.name().to_owned(),
+                description: "List installed skills, installable Google Calendar / Google Drive skill templates, and Google OAuth status.".to_owned(),
+                parameters_json_schema: json!({
+                    "type": "object",
+                    "properties": {}
+                })
+                .to_string(),
             },
-        },
-        ToolSpec {
-            name: TOOL_SKILL_INSTALL.to_owned(),
-            description: "Install a skill from a built-in template (`template_id`, e.g. 'google-workspace-calendar', 'google-workspace-drive') OR from a custom SKILL.md document (`skill_markdown`), and optionally enable it in the current conversation. Always requires user confirmation.".to_owned(),
-            parameters_json_schema: json!({
-                "type": "object",
-                "properties": {
-                    "template_id": {
-                        "type": "string",
-                        "description": "ID of an installable template from `skill_catalog` (preferred when available)."
-                    },
-                    "skill_markdown": {
-                        "type": "string",
-                        "description": "Full SKILL.md text starting with `---` YAML frontmatter (`id`, `name`, `description`, `tools`) followed by `---` and Markdown instructions. Tool `kind` uses tagged snake_case: `{\"type\":\"host_bridge\",\"capability\":\"calendar.list_events\"}`, `{\"type\":\"http_endpoint\",\"config\":{\"method\":\"Get\",\"url_template\":\"https://...\",\"auth\":{\"type\":\"google_oauth\",\"scopes\":[...]}}}`, or `{\"type\":\"builtin\",\"builtin\":\"WebFetch\"}`."
-                    },
-                    "enable": {
-                        "type": "boolean",
-                        "description": "Enable this skill immediately in the current chat (default true)."
+        ),
+        (
+            MetaTool::SkillInstall,
+            FunctionToolDef {
+                name: MetaTool::SkillInstall.name().to_owned(),
+                description: "Install a skill from a built-in template (`template_id`, e.g. 'google-workspace-calendar', 'google-workspace-drive') OR from a custom SKILL.md document (`skill_markdown`), and optionally enable it in the current conversation. Always requires user confirmation.".to_owned(),
+                parameters_json_schema: json!({
+                    "type": "object",
+                    "properties": {
+                        "template_id": {
+                            "type": "string",
+                            "description": "ID of an installable template from `skill_catalog` (preferred when available)."
+                        },
+                        "skill_markdown": {
+                            "type": "string",
+                            "description": "Full SKILL.md text starting with `---` YAML frontmatter (`id`, `name`, `description`, `tools`) followed by `---` and Markdown instructions. Tool `kind` uses tagged snake_case: `{\"type\":\"http_endpoint\",\"config\":{\"method\":\"Get\",\"url_template\":\"https://...\",\"auth\":{\"type\":\"google_oauth\",\"scopes\":[...]}}}`, `{\"type\":\"builtin\",\"builtin\":\"WebFetch\"}`, or `{\"type\":\"builtin\",\"builtin\":\"WebSearch\"}`."
+                        },
+                        "enable": {
+                            "type": "boolean",
+                            "description": "Enable this skill immediately in the current chat (default true)."
+                        }
                     }
-                }
-            })
-            .to_string(),
-            approval: ApprovalPolicy::ConfirmEachTime,
-            kind: ToolKind::Builtin {
-                builtin: BuiltinTool::CurrentTime,
+                })
+                .to_string(),
             },
-        },
-        ToolSpec {
-            name: TOOL_SKILL_SET_ENABLED.to_owned(),
-            description: "Enable or disable an already-installed skill by `skill_id` for the current conversation.".to_owned(),
-            parameters_json_schema: json!({
-                "type": "object",
-                "properties": {
-                    "skill_id": {
-                        "type": "string",
-                        "description": "Skill ID to enable or disable"
+        ),
+        (
+            MetaTool::SkillSetEnabled,
+            FunctionToolDef {
+                name: MetaTool::SkillSetEnabled.name().to_owned(),
+                description: "Enable or disable an already-installed skill by `skill_id` for the current conversation.".to_owned(),
+                parameters_json_schema: json!({
+                    "type": "object",
+                    "properties": {
+                        "skill_id": {
+                            "type": "string",
+                            "description": "Skill ID to enable or disable"
+                        },
+                        "enabled": {
+                            "type": "boolean",
+                            "description": "true to enable, false to disable"
+                        }
                     },
-                    "enabled": {
-                        "type": "boolean",
-                        "description": "true to enable, false to disable"
-                    }
-                },
-                "required": ["skill_id", "enabled"]
-            })
-            .to_string(),
-            approval: ApprovalPolicy::ConfirmEachTime,
-            kind: ToolKind::Builtin {
-                builtin: BuiltinTool::CurrentTime,
+                    "required": ["skill_id", "enabled"]
+                })
+                .to_string(),
             },
-        },
+        ),
     ]
 }
 
@@ -254,12 +260,10 @@ pub(crate) fn prepare_skill_toggle(
             skill_id: skill_id.to_owned(),
         })?;
 
-    let has_external_tools = skill.tools.iter().any(|t| {
-        matches!(
-            t.kind,
-            ToolKind::HttpEndpoint { .. } | ToolKind::HostBridge { .. }
-        )
-    });
+    let has_external_tools = skill
+        .tools
+        .iter()
+        .any(|t| matches!(t.kind, ToolKind::HttpEndpoint { .. }));
 
     Ok(PreparedSkillToggle {
         skill,

@@ -2,8 +2,6 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::error::CoreError;
-
 /// Per-conversation Web Search configuration controllable from the chat composer bar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 pub struct WebSearchConfig {
@@ -143,8 +141,6 @@ pub enum ToolKind {
     },
     /// Declarative HTTP webhook / REST endpoint defined in `SKILL.md` frontmatter.
     HttpEndpoint { config: HttpToolConfig },
-    /// Delegated to Android Kotlin layer via `HostToolExecutor` for custom OS integrations.
-    HostBridge { capability: String },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, uniffi::Enum)]
@@ -197,15 +193,4 @@ pub enum HttpMethod {
     Put,
     Patch,
     Delete,
-}
-
-/// Foreign trait implemented on Android (Kotlin) to expose OS-level capabilities to skills
-/// without coupling `or-core` to Android JNI APIs.
-#[uniffi::export(with_foreign)]
-pub trait HostToolExecutor: Send + Sync {
-    fn execute_host_tool(
-        &self,
-        capability: String,
-        arguments_json: String,
-    ) -> Result<String, CoreError>;
 }

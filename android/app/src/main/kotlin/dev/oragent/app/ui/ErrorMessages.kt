@@ -14,7 +14,6 @@ fun CoreException.displayMessage(strings: AppStrings): String = when (this) {
     is CoreException.ApiException -> strings.errApi(status.toInt(), detail)
     is CoreException.Network -> strings.errNetwork(reason)
     is CoreException.Storage -> strings.errStorage(reason)
-    is CoreException.HostBridge -> strings.errHostBridge(reason)
     is CoreException.AuthRequired -> strings.errAuthRequired(provider, detail)
     is CoreException.OAuth -> strings.errOAuth(reason)
 }

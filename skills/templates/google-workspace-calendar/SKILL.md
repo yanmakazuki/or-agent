@@ -2,6 +2,8 @@
 id: google-workspace-calendar
 name: Google Calendar API (OAuth)
 description: Google Calendar REST API v3 を直接呼び出して予定の検索・作成・更新・削除を行います
+name_en: Google Calendar API (OAuth)
+description_en: List, create, and delete events on Google Calendar through the Google Calendar REST API v3.
 tools:
   - name: gcal_api_list_events
     description: Googleプライマリカレンダーの予定をREST APIで取得します

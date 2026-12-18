@@ -1,10 +1,15 @@
 package dev.oragent.app.ui
 
+import uniffi.or_core.Skill
+import uniffi.or_core.SkillSummary
+import uniffi.or_core.SkillTemplateInfo
+
 enum class AppLanguage { SYSTEM, JAPANESE, ENGLISH }
 
 enum class ThemeMode { SYSTEM, LIGHT, DARK }
 
 interface AppStrings {
+    val isEnglish: Boolean
     val untitledChat: String
 
     // Drawer & top bar
@@ -137,7 +142,6 @@ interface AppStrings {
     fun errApi(status: Int, detail: String): String
     fun errNetwork(reason: String): String
     fun errStorage(reason: String): String
-    fun errHostBridge(reason: String): String
     fun errAuthRequired(provider: String, detail: String): String
     fun errOAuth(reason: String): String
     val errUnknown: String
@@ -145,6 +149,7 @@ interface AppStrings {
 }
 
 object JapaneseStrings : AppStrings {
+    override val isEnglish = false
     override val untitledChat = "新しいチャット"
 
     override val newChat = "＋ 新規"
@@ -299,7 +304,6 @@ tools:
     override fun errApi(status: Int, detail: String) = "OpenRouter APIエラー (HTTP $status): $detail"
     override fun errNetwork(reason: String) = "通信エラー: $reason"
     override fun errStorage(reason: String) = "ストレージエラー: $reason"
-    override fun errHostBridge(reason: String) = "Android連携エラー: $reason"
     override fun errAuthRequired(provider: String, detail: String) = "認証が必要 ($provider): $detail"
     override fun errOAuth(reason: String) = "OAuth認証エラー: $reason"
     override val errUnknown = "不明なエラーが発生しました"
@@ -308,6 +312,7 @@ tools:
 }
 
 object EnglishStrings : AppStrings {
+    override val isEnglish = true
     override val untitledChat = "New Chat"
 
     override val newChat = "＋ New"
@@ -462,10 +467,27 @@ State the conclusion first in three lines, then list the source URLs.
     override fun errApi(status: Int, detail: String) = "OpenRouter API error (HTTP $status): $detail"
     override fun errNetwork(reason: String) = "Network error: $reason"
     override fun errStorage(reason: String) = "Storage error: $reason"
-    override fun errHostBridge(reason: String) = "Android bridge error: $reason"
     override fun errAuthRequired(provider: String, detail: String) = "Auth required ($provider): $detail"
     override fun errOAuth(reason: String) = "OAuth error: $reason"
     override val errUnknown = "An unknown error occurred"
     override val apiKeyInvalidCharsMessage =
         "API key contains unsupported characters. Use printable ASCII characters only."
 }
+
+fun SkillSummary.localizedName(strings: AppStrings): String =
+    if (strings.isEnglish) nameEn?.takeIf { it.isNotBlank() } ?: name else name
+
+fun SkillSummary.localizedDescription(strings: AppStrings): String =
+    if (strings.isEnglish) descriptionEn?.takeIf { it.isNotBlank() } ?: description else description
+
+fun Skill.localizedName(strings: AppStrings): String =
+    if (strings.isEnglish) nameEn?.takeIf { it.isNotBlank() } ?: name else name
+
+fun Skill.localizedDescription(strings: AppStrings): String =
+    if (strings.isEnglish) descriptionEn?.takeIf { it.isNotBlank() } ?: description else description
+
+fun SkillTemplateInfo.localizedName(strings: AppStrings): String =
+    if (strings.isEnglish) nameEn?.takeIf { it.isNotBlank() } ?: name else name
+
+fun SkillTemplateInfo.localizedDescription(strings: AppStrings): String =
+    if (strings.isEnglish) descriptionEn?.takeIf { it.isNotBlank() } ?: description else description

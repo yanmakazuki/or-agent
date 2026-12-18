@@ -2,6 +2,8 @@
 id: google-workspace-drive
 name: Google Drive (Google Workspace)
 description: Google Drive API でファイル・ドキュメント・スプレッドシートの検索やテキスト書き出しを行います
+name_en: Google Drive (Google Workspace)
+description_en: Search Google Drive files and export Google Docs and Sheets as text using the Drive API.
 tools:
   - name: gdrive_search_files
     description: 'Google Drive内のファイルを検索します (例: name contains "議事録" and trashed = false)'
