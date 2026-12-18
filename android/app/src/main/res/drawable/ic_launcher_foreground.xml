@@ -4,37 +4,9 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Merging route lines: multiple models converging into one answer -->
+    <!-- Stylized R mark in neon lime (#C8FF00) on black, with even-odd inner cutout -->
     <path
-        android:pathData="M35,38 C50,38 54,54 67,54"
-        android:fillColor="#00000000"
-        android:strokeColor="#FFFFFFFF"
-        android:strokeWidth="7"
-        android:strokeLineCap="round"
-        android:strokeLineJoin="round" />
-    <path
-        android:pathData="M35,70 C50,70 54,54 67,54"
-        android:fillColor="#00000000"
-        android:strokeColor="#FFFFFFFF"
-        android:strokeWidth="7"
-        android:strokeLineCap="round"
-        android:strokeLineJoin="round" />
-    <!-- Input nodes -->
-    <path
-        android:pathData="M29,38a6,6 0 1,0 12,0a6,6 0 1,0 -12,0"
-        android:fillColor="#FFFFFFFF" />
-    <path
-        android:pathData="M29,70a6,6 0 1,0 12,0a6,6 0 1,0 -12,0"
-        android:fillColor="#FFFFFFFF" />
-    <!-- Output node with accent core -->
-    <path
-        android:pathData="M63,54a10,10 0 1,0 20,0a10,10 0 1,0 -20,0"
-        android:fillColor="#FFFFFFFF" />
-    <path
-        android:pathData="M69.5,54a3.5,3.5 0 1,0 7,0a3.5,3.5 0 1,0 -7,0"
-        android:fillColor="#FF4B30B8" />
-    <!-- Spark accent -->
-    <path
-        android:pathData="M74,30 L76.2,35.8 L82,38 L76.2,40.2 L74,46 L71.8,40.2 L66,38 L71.8,35.8 Z"
-        android:fillColor="#FF7CE8FF" />
+        android:fillColor="#FFC8FF00"
+        android:fillType="evenOdd"
+        android:pathData="M38.3,36 L75.5,36 C80.2,36 83.0,39.6 82.6,45.0 C82.2,51.0 77.0,58.0 69.7,58.9 L82.5,71.0 Q83.9,73.5 80.8,73.8 L42.5,73.8 C32.0,73.8 24.6,65.0 25.0,54.5 C25.2,46.0 29.5,36.0 38.3,36 Z M45.38,42.36 a12.54,12.54 0 1,0 0.01,0 Z" />
 </vector>
