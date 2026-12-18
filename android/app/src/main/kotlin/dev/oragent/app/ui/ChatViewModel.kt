@@ -158,6 +158,15 @@ class ChatViewModel(
                         conversation = detail,
                     )
                 }
+                // Backfill release timestamps once when upgrading from an older model cache.
+                if (models.isNotEmpty() && models.all { it.createdAtUnixSec == 0L }) {
+                    runCatching {
+                        engine.refreshModels()
+                        engine.listModels(_uiState.value.modelFilter)
+                    }.onSuccess { updated ->
+                        _uiState.update { it.copy(models = updated) }
+                    }
+                }
             },
             onSuccess = { },
         )

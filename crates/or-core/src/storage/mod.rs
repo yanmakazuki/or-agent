@@ -123,6 +123,7 @@ impl Storage {
                     supports_vision: true,
                     supports_structured_outputs: true,
                 },
+                created_at_unix_sec: 0,
                 is_pinned: true,
             },
             ModelSpec {
@@ -140,6 +141,7 @@ impl Storage {
                     supports_vision: true,
                     supports_structured_outputs: true,
                 },
+                created_at_unix_sec: 1_759_104_000,
                 is_pinned: true,
             },
             ModelSpec {
@@ -157,6 +159,7 @@ impl Storage {
                     supports_vision: true,
                     supports_structured_outputs: true,
                 },
+                created_at_unix_sec: 1_744_848_000,
                 is_pinned: true,
             },
             ModelSpec {
@@ -174,6 +177,7 @@ impl Storage {
                     supports_vision: false,
                     supports_structured_outputs: false,
                 },
+                created_at_unix_sec: 1_737_331_200,
                 is_pinned: false,
             },
         ];
@@ -229,15 +233,13 @@ impl Storage {
 
     pub(crate) fn query_models(&self, filter: &ModelFilter) -> CoreResult<Vec<ModelSpec>> {
         let conn = self.lock_conn()?;
-        let mut stmt =
-            conn.prepare("SELECT payload_json, is_pinned FROM models ORDER BY is_pinned DESC, id ASC")?;
+        let mut stmt = conn.prepare("SELECT payload_json, is_pinned FROM models")?;
 
-        let query_lower = filter
+        let query_terms: Vec<String> = filter
             .query
             .as_deref()
-            .map(str::trim)
-            .filter(|q| !q.is_empty())
-            .map(str::to_lowercase);
+            .map(|q| q.split_whitespace().map(str::to_lowercase).collect())
+            .unwrap_or_default();
 
         let rows = stmt.query_map([], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, i32>(1)? != 0))
@@ -261,16 +263,29 @@ impl Storage {
             if filter.require_vision && !spec.capabilities.supports_vision {
                 continue;
             }
-            if let Some(q) = &query_lower {
-                let matches = spec.id.to_lowercase().contains(q)
-                    || spec.name.to_lowercase().contains(q)
-                    || spec.description.to_lowercase().contains(q);
+            if !query_terms.is_empty() {
+                let id_lower = spec.id.to_lowercase();
+                let name_lower = spec.name.to_lowercase();
+                let desc_lower = spec.description.to_lowercase();
+                let matches = query_terms.iter().all(|term| {
+                    id_lower.contains(term)
+                        || name_lower.contains(term)
+                        || desc_lower.contains(term)
+                });
                 if !matches {
                     continue;
                 }
             }
             results.push(spec);
         }
+
+        // Order pinned models first, then newest release (`created_at_unix_sec` DESC), then ID ASC.
+        results.sort_by(|a, b| {
+            b.is_pinned
+                .cmp(&a.is_pinned)
+                .then_with(|| b.created_at_unix_sec.cmp(&a.created_at_unix_sec))
+                .then_with(|| a.id.cmp(&b.id))
+        });
 
         Ok(results)
     }
@@ -726,5 +741,83 @@ mod tests {
         assert_eq!(remaining, vec!["b"]);
         let meta = storage.load_conversation_meta(&conv.id).unwrap();
         assert_eq!(meta.active_skill_ids, vec!["b"]);
+    }
+
+    fn make_model(id: &str, name: &str, created: i64, pinned: bool) -> ModelSpec {
+        ModelSpec {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            description: String::new(),
+            context_length: 128_000,
+            pricing: TokenPricing {
+                prompt_per_million_usd: 1.0,
+                completion_per_million_usd: 2.0,
+            },
+            capabilities: ModelCapabilities::default(),
+            created_at_unix_sec: created,
+            is_pinned: pinned,
+        }
+    }
+
+    #[test]
+    fn query_models_sorts_pinned_then_release_date_desc() {
+        let storage = Storage::open(":memory:").unwrap();
+        storage
+            .upsert_models(&[
+                make_model("vendor/old", "Old Model", 1_700_000_000, false),
+                make_model("vendor/newest", "Newest Model", 1_797_500_000, false),
+                make_model("vendor/middle", "Middle Model", 1_760_000_000, false),
+                make_model("vendor/pinned-old", "Pinned Old", 1_690_000_000, true),
+            ])
+            .unwrap();
+
+        let filtered = storage
+            .query_models(&ModelFilter {
+                query: Some("vendor/".into()),
+                ..ModelFilter::default()
+            })
+            .unwrap();
+        let ids: Vec<&str> = filtered.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            vec![
+                "vendor/pinned-old",
+                "vendor/newest",
+                "vendor/middle",
+                "vendor/old",
+            ]
+        );
+    }
+
+    #[test]
+    fn query_models_matches_each_word_partially_across_fields() {
+        let storage = Storage::open(":memory:").unwrap();
+        storage
+            .upsert_models(&[
+                make_model("anthropic/claude-sonnet-4.5", "Anthropic: Claude Sonnet 4.5", 10, false),
+                make_model("google/gemini-2.5-flash", "Google: Gemini 2.5 Flash", 20, false),
+                make_model("deepseek/deepseek-v4.1-flash-1214", "DeepSeek: DeepSeek V4.1 Flash", 30, false),
+            ])
+            .unwrap();
+
+        // ASCII space-separated words matching non-contiguous parts
+        let res1 = storage
+            .query_models(&ModelFilter {
+                query: Some("claude 4.5".into()),
+                ..ModelFilter::default()
+            })
+            .unwrap();
+        assert_eq!(res1.len(), 1);
+        assert_eq!(res1[0].id, "anthropic/claude-sonnet-4.5");
+
+        // Full-width Japanese space + reversed word order
+        let res2 = storage
+            .query_models(&ModelFilter {
+                query: Some("flash\u{3000}v4".into()),
+                ..ModelFilter::default()
+            })
+            .unwrap();
+        assert_eq!(res2.len(), 1);
+        assert_eq!(res2[0].id, "deepseek/deepseek-v4.1-flash-1214");
     }
 }

@@ -563,6 +563,7 @@ fn fallback_unknown_model(model_id: &str) -> ModelSpec {
             supports_vision: false,
             supports_structured_outputs: false,
         },
+        created_at_unix_sec: 0,
         is_pinned: false,
     }
 }

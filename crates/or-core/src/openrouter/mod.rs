@@ -599,6 +599,8 @@ struct WireModel {
     #[serde(default)]
     description: Option<String>,
     #[serde(default)]
+    created: Option<i64>,
+    #[serde(default)]
     context_length: Option<u32>,
     #[serde(default)]
     pricing: Option<WirePricing>,
@@ -697,6 +699,7 @@ impl WireModel {
                 supports_structured_outputs: has_param("structured_outputs")
                     || has_param("response_format"),
             },
+            created_at_unix_sec: self.created.unwrap_or(0),
             is_pinned: false,
         }
     }

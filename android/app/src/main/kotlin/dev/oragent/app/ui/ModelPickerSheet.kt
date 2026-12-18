@@ -36,6 +36,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import java.time.Instant
+import java.time.ZoneOffset
 import java.util.Locale
 import uniffi.or_core.ModelFilter
 import uniffi.or_core.ModelSpec
@@ -181,8 +183,9 @@ fun ModelPickerSheet(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 Spacer(modifier = Modifier.height(4.dp))
+                                val releasePrefix = formatReleaseDate(model.createdAtUnixSec)?.let { "$it · " }.orEmpty()
                                 Text(
-                                    text = "${model.contextLength / 1000u}K ctx · ${formatPrice(model, strings)}",
+                                    text = "$releasePrefix${model.contextLength / 1000u}K ctx · ${formatPrice(model, strings)}",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
@@ -251,4 +254,12 @@ private fun formatPrice(model: ModelSpec, strings: AppStrings): String {
     val c = model.pricing.completionPerMillionUsd
     if (p == 0.0 && c == 0.0) return strings.autoOrFree
     return String.format(Locale.US, "$%.2f/$%.2f /1M", p, c)
+}
+
+private fun formatReleaseDate(createdAtUnixSec: Long): String? {
+    if (createdAtUnixSec <= 0L) return null
+    return Instant.ofEpochSecond(createdAtUnixSec)
+        .atZone(ZoneOffset.UTC)
+        .toLocalDate()
+        .toString()
 }

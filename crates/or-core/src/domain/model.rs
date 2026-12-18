@@ -14,6 +14,8 @@ pub struct ModelSpec {
     pub pricing: TokenPricing,
     pub capabilities: ModelCapabilities,
     #[serde(default)]
+    pub created_at_unix_sec: i64,
+    #[serde(default)]
     pub is_pinned: bool,
 }
 
