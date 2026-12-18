@@ -12,16 +12,20 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import uniffi.or_core.ActiveTurn
 import uniffi.or_core.ApprovalDecision
 import uniffi.or_core.ConversationDetail
 import uniffi.or_core.ConversationSummary
 import uniffi.or_core.EngineConfig
+import uniffi.or_core.GoogleOAuthClientConfig
+import uniffi.or_core.GoogleOAuthStatus
 import uniffi.or_core.ModelFilter
 import uniffi.or_core.ModelSpec
 import uniffi.or_core.OrEngine
 import uniffi.or_core.Skill
 import uniffi.or_core.SkillSummary
+import uniffi.or_core.SkillTemplateInfo
 import uniffi.or_core.ToolApprovalRequest
 import uniffi.or_core.ToolCallRecord
 import uniffi.or_core.ToolCallStatus
@@ -35,6 +39,8 @@ data class ChatUiState(
     val language: AppLanguage = AppLanguage.SYSTEM,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val hasApiKey: Boolean = false,
+    val googleOAuthStatus: GoogleOAuthStatus? = null,
+    val isOAuthSigningIn: Boolean = false,
     val models: List<ModelSpec> = emptyList(),
     val modelFilter: ModelFilter = ModelFilter(
         query = null,
@@ -45,6 +51,7 @@ data class ChatUiState(
     ),
     val isRefreshingModels: Boolean = false,
     val skills: List<SkillSummary> = emptyList(),
+    val skillTemplates: List<SkillTemplateInfo> = emptyList(),
     val inspectedSkill: Skill? = null,
     val conversations: List<ConversationSummary> = emptyList(),
     val conversation: ConversationDetail? = null,
@@ -68,9 +75,9 @@ class ChatViewModel(
         config = EngineConfig(
             dbPath = appContext.getDatabasePath("or_agent.db").apply { parentFile?.mkdirs() }.absolutePath,
             baseUrl = null,
-            appReferer = "https://github.com/local/or-agent",
-            appTitle = "OR Agent",
-            defaultMaxToolRounds = 6u,
+            appReferer = "https://github.com/yanmakazuki/or-agent",
+            appTitle = "OpenRouter",
+            defaultMaxToolRounds = 8u,
             toolFallbackPolicy = ToolFallbackPolicy.PROMPT_ONLY_WITH_WARNING,
         ),
         secretStore = secretStore,
@@ -90,22 +97,14 @@ class ChatViewModel(
 
     private fun strings(): AppStrings = resolveStrings(_uiState.value.language)
 
-    fun setLanguage(language: AppLanguage) {
-        prefs.setLanguage(language)
-        _uiState.update { it.copy(language = language, errorMessage = null) }
-    }
-
-    fun setThemeMode(mode: ThemeMode) {
-        prefs.setThemeMode(mode)
-        _uiState.update { it.copy(themeMode = mode) }
-    }
-
     init {
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
                 val filter = _uiState.value.modelFilter
                 val models = engine.listModels(filter)
                 val skills = engine.listSkills()
+                val templates = engine.listSkillTemplates()
+                val oauthStatus = engine.getGoogleOauthStatus()
                 val existingConvs = engine.listConversations()
                 val detail = if (existingConvs.isNotEmpty()) {
                     engine.getConversation(existingConvs.first().id)
@@ -117,8 +116,10 @@ class ChatViewModel(
                 _uiState.update {
                     it.copy(
                         hasApiKey = secretStore.hasApiKey(),
+                        googleOAuthStatus = oauthStatus,
                         models = models,
                         skills = skills,
+                        skillTemplates = templates,
                         conversations = finalConvs,
                         conversation = detail,
                     )
@@ -127,6 +128,16 @@ class ChatViewModel(
                 _uiState.update { it.copy(errorMessage = err.displayMessage(strings())) }
             }
         }
+    }
+
+    fun setLanguage(language: AppLanguage) {
+        prefs.setLanguage(language)
+        _uiState.update { it.copy(language = language, errorMessage = null) }
+    }
+
+    fun setThemeMode(mode: ThemeMode) {
+        prefs.setThemeMode(mode)
+        _uiState.update { it.copy(themeMode = mode) }
     }
 
     fun clearError() {
@@ -146,8 +157,80 @@ class ChatViewModel(
 
     fun getMaskedApiKeyHint(): String? {
         val raw = secretStore.getOpenrouterApiKey() ?: return null
-        if (raw.length <= 10) return "設定済み"
+        if (raw.length <= 10) return "OK"
         return "${raw.take(8)}…${raw.takeLast(4)}"
+    }
+
+    // --- Google Workspace OAuth ---
+
+    fun startGoogleOAuthPkce(
+        clientId: String,
+        clientSecret: String?,
+        onOpenBrowserUrl: (String) -> Unit,
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                if (clientId.isNotBlank()) {
+                    engine.saveGoogleOauthClient(
+                        GoogleOAuthClientConfig(
+                            clientId = clientId,
+                            clientSecret = clientSecret,
+                        )
+                    )
+                }
+                val start = engine.startGoogleOauthFlow(emptyList())
+                _uiState.update {
+                    it.copy(
+                        isOAuthSigningIn = true,
+                        googleOAuthStatus = engine.getGoogleOauthStatus(),
+                        errorMessage = null,
+                    )
+                }
+                withContext(Dispatchers.Main) {
+                    onOpenBrowserUrl(start.authorizationUrl)
+                }
+                engine.awaitGoogleOauthCompletion()
+            }.onSuccess { updatedStatus ->
+                _uiState.update {
+                    it.copy(
+                        isOAuthSigningIn = false,
+                        googleOAuthStatus = updatedStatus,
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isOAuthSigningIn = false,
+                        errorMessage = err.displayMessage(strings()),
+                    )
+                }
+            }
+        }
+    }
+
+    fun saveGoogleManualToken(accessToken: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                engine.saveGoogleManualToken(accessToken, null, emptyList())
+            }.onSuccess { status ->
+                _uiState.update { it.copy(googleOAuthStatus = status, errorMessage = null) }
+            }.onFailure { err ->
+                _uiState.update { it.copy(errorMessage = err.displayMessage(strings())) }
+            }
+        }
+    }
+
+    fun disconnectGoogleOAuth() {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                engine.disconnectGoogleOauth()
+                engine.getGoogleOauthStatus()
+            }.onSuccess { status ->
+                _uiState.update { it.copy(googleOAuthStatus = status) }
+            }.onFailure { err ->
+                _uiState.update { it.copy(errorMessage = err.displayMessage(strings())) }
+            }
+        }
     }
 
     // --- Models ---
@@ -292,7 +375,7 @@ class ChatViewModel(
         }
     }
 
-    // --- Skills & Web Search ---
+    // --- Skills & Templates & Web Search ---
 
     fun toggleSkill(skillId: String, enabled: Boolean) {
         val convId = _uiState.value.conversation?.id ?: return
@@ -414,7 +497,6 @@ class ChatViewModel(
                 )
             }.onSuccess { turn ->
                 activeTurn = turn
-                // Immediately refresh conversation messages so the persisted User message is visible.
                 runCatching { engine.getConversation(convId) }.onSuccess { detail ->
                     _uiState.update { it.copy(conversation = detail) }
                 }
@@ -434,6 +516,19 @@ class ChatViewModel(
             }
             is TurnEvent.CitationsUpdated -> _uiState.update {
                 it.copy(streamingCitations = event.citations)
+            }
+            is TurnEvent.SkillsUpdated -> {
+                viewModelScope.launch(Dispatchers.IO) {
+                    val allSkills = runCatching { engine.listSkills() }.getOrNull()
+                    val refreshedDetail = runCatching { engine.getConversation(convId) }.getOrNull()
+                    _uiState.update { state ->
+                        state.copy(
+                            skills = allSkills ?: state.skills,
+                            conversation = refreshedDetail
+                                ?: state.conversation?.copy(activeSkillIds = event.activeSkillIds),
+                        )
+                    }
+                }
             }
             is TurnEvent.ToolCallStarted -> _uiState.update { state ->
                 val running = ToolCallRecord(
@@ -472,8 +567,10 @@ class ChatViewModel(
                 viewModelScope.launch(Dispatchers.IO) {
                     val refreshedDetail = runCatching { engine.getConversation(convId) }.getOrNull()
                     val refreshedConvs = runCatching { engine.listConversations() }.getOrNull()
+                    val refreshedSkills = runCatching { engine.listSkills() }.getOrNull()
                     _uiState.update { state ->
                         state.copy(
+                            skills = refreshedSkills ?: state.skills,
                             conversation = refreshedDetail ?: state.conversation,
                             conversations = refreshedConvs ?: state.conversations,
                             streamingText = "",

@@ -103,6 +103,9 @@ pub enum TurnEvent {
     CitationsUpdated {
         citations: Vec<UrlCitation>,
     },
+    SkillsUpdated {
+        active_skill_ids: Vec<String>,
+    },
     ToolCallStarted {
         call_id: String,
         skill_id: String,

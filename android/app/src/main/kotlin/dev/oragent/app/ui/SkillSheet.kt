@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -23,6 +24,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -42,11 +44,13 @@ import androidx.compose.ui.unit.dp
 import uniffi.or_core.Skill
 import uniffi.or_core.SkillSource
 import uniffi.or_core.SkillSummary
+import uniffi.or_core.SkillTemplateInfo
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun SkillSheet(
     skills: List<SkillSummary>,
+    templates: List<SkillTemplateInfo>,
     activeSkillIds: List<String>,
     inspectedSkill: Skill?,
     strings: AppStrings,
@@ -59,6 +63,11 @@ fun SkillSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var showImportDialog by remember { mutableStateOf(false) }
 
+    val installedIds = remember(skills) { skills.map { it.id }.toSet() }
+    val uninstalledTemplates = remember(templates, installedIds) {
+        templates.filter { it.id !in installedIds }
+    }
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
@@ -66,7 +75,7 @@ fun SkillSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .fillMaxHeight(0.85f)
+                .fillMaxHeight(0.88f)
                 .padding(horizontal = 16.dp),
         ) {
             Row(
@@ -92,9 +101,9 @@ fun SkillSheet(
             )
             Spacer(modifier = Modifier.height(10.dp))
             HorizontalDivider()
-            Spacer(modifier = Modifier.height(10.dp))
 
             LazyColumn(
+                contentPadding = PaddingValues(vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 items(skills, key = { it.id }) { skill ->
@@ -176,6 +185,54 @@ fun SkillSheet(
                                 if (skill.source != SkillSource.BUNDLED) {
                                     TextButton(onClick = { onDeleteSkill(skill.id) }) {
                                         Text(strings.delete, color = MaterialTheme.colorScheme.error)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (uninstalledTemplates.isNotEmpty()) {
+                    item(key = "templates_header") {
+                        Column(modifier = Modifier.padding(top = 8.dp)) {
+                            HorizontalDivider()
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Text(
+                                text = strings.templatesSectionTitle,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+
+                    items(uninstalledTemplates, key = { "tpl_${it.id}" }) { tpl ->
+                        OutlinedCard(modifier = Modifier.fillMaxWidth()) {
+                            Column(modifier = Modifier.padding(14.dp)) {
+                                Text(
+                                    text = tpl.name,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    text = tpl.description,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = "Auth: ${tpl.authRequirement}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.End,
+                                ) {
+                                    OutlinedButton(
+                                        onClick = { onImportSkill(tpl.rawMarkdown) {} },
+                                    ) {
+                                        Text(strings.installTemplateButton)
                                     }
                                 }
                             }

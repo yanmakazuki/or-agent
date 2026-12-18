@@ -8,9 +8,10 @@ use serde_json::{Value, json};
 use url::Url;
 
 use crate::domain::tool::{
-    BuiltinTool, HostToolExecutor, HttpMethod, HttpToolConfig, ToolKind, ToolSpec,
+    BuiltinTool, HostToolExecutor, HttpAuth, HttpMethod, HttpToolConfig, ToolKind, ToolSpec,
 };
 use crate::error::{CoreError, CoreResult};
+use crate::oauth::OAuthManager;
 
 const MAX_FETCH_BYTES: usize = 256 * 1024;
 const MAX_FETCH_CHARS: usize = 16_000;
@@ -20,16 +21,21 @@ const USER_AGENT: &str = "Mozilla/5.0 (Linux; Android 15; or-agent/0.1)";
 pub(crate) struct ToolDispatcher {
     http: Client,
     host_bridge: Arc<dyn HostToolExecutor>,
+    oauth: Arc<OAuthManager>,
 }
 
 impl ToolDispatcher {
-    pub(crate) fn new(host_bridge: Arc<dyn HostToolExecutor>) -> Self {
+    pub(crate) fn new(host_bridge: Arc<dyn HostToolExecutor>, oauth: Arc<OAuthManager>) -> Self {
         let http = Client::builder()
             .user_agent(USER_AGENT)
             .timeout(Duration::from_secs(20))
             .build()
             .unwrap_or_else(|_| Client::new());
-        Self { http, host_bridge }
+        Self {
+            http,
+            host_bridge,
+            oauth,
+        }
     }
 
     pub(crate) async fn execute(
@@ -191,10 +197,13 @@ impl ToolDispatcher {
     ) -> CoreResult<String> {
         let args_val: Value = serde_json::from_str(arguments_json).unwrap_or_else(|_| json!({}));
         let mut rendered_url = config.url_template.clone();
-        let mut leftover_body = serde_json::Map::new();
+        let mut leftover = serde_json::Map::new();
 
         if let Some(obj) = args_val.as_object() {
             for (k, v) in obj {
+                if v.is_null() {
+                    continue;
+                }
                 let placeholder = format!("{{{k}}}");
                 if rendered_url.contains(&placeholder) {
                     let scalar = match v {
@@ -205,20 +214,64 @@ impl ToolDispatcher {
                         url::form_urlencoded::byte_serialize(scalar.as_bytes()).collect();
                     rendered_url = rendered_url.replace(&placeholder, &encoded);
                 } else {
-                    leftover_body.insert(k.clone(), v.clone());
+                    leftover.insert(k.clone(), v.clone());
                 }
             }
         }
 
-        let parsed = Url::parse(&rendered_url).map_err(|e| CoreError::Network {
+        let mut parsed = Url::parse(&rendered_url).map_err(|e| CoreError::Network {
             reason: format!("invalid HTTP tool URL '{rendered_url}': {e}"),
         })?;
 
+        let is_query_method = matches!(config.method, HttpMethod::Get | HttpMethod::Delete);
+        if is_query_method && !leftover.is_empty() {
+            let mut qp = parsed.query_pairs_mut();
+            for (k, v) in &leftover {
+                match v {
+                    Value::String(s) => {
+                        qp.append_pair(k, s);
+                    }
+                    Value::Bool(b) => {
+                        qp.append_pair(k, if *b { "true" } else { "false" });
+                    }
+                    Value::Number(n) => {
+                        qp.append_pair(k, &n.to_string());
+                    }
+                    Value::Array(arr) => {
+                        for item in arr {
+                            if let Some(s) = item.as_str() {
+                                qp.append_pair(k, s);
+                            } else {
+                                qp.append_pair(k, &item.to_string());
+                            }
+                        }
+                    }
+                    Value::Object(_) | Value::Null => {}
+                }
+            }
+            drop(qp);
+        }
+
         let mut req = match config.method {
             HttpMethod::Get => self.http.get(parsed),
-            HttpMethod::Post => self.http.post(parsed).json(&Value::Object(leftover_body)),
+            HttpMethod::Delete => self.http.delete(parsed),
+            HttpMethod::Post => self.http.post(parsed).json(&Value::Object(leftover)),
+            HttpMethod::Put => self.http.put(parsed).json(&Value::Object(leftover)),
+            HttpMethod::Patch => self.http.patch(parsed).json(&Value::Object(leftover)),
         }
         .timeout(Duration::from_millis(config.timeout_ms.max(1_000)));
+
+        match &config.auth {
+            HttpAuth::None => {}
+            HttpAuth::GoogleOAuth { scopes } => {
+                let token = self.oauth.valid_google_access_token(scopes).await?;
+                req = req.bearer_auth(token);
+            }
+            HttpAuth::BearerSecret { secret_name } => {
+                let token = self.oauth.get_named_bearer_token(secret_name)?;
+                req = req.bearer_auth(token);
+            }
+        }
 
         for (header_name, header_val) in &config.static_headers {
             req = req.header(header_name, header_val);

@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
 
-use crate::domain::tool::ToolSpec;
+use crate::domain::tool::{HttpAuth, ToolKind, ToolSpec};
 use crate::error::{CoreError, CoreResult};
 
 /// Full skill definition combining `SKILL.md` system instructions with executable tool bindings.
@@ -26,6 +26,17 @@ pub struct SkillSummary {
     pub description: String,
     pub tool_names: Vec<String>,
     pub source: SkillSource,
+}
+
+/// Installable template entry discoverable both from UI and via the `skill_catalog` agent meta-tool.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+pub struct SkillTemplateInfo {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub tool_names: Vec<String>,
+    pub auth_requirement: String,
+    pub raw_markdown: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
@@ -67,6 +78,42 @@ impl Skill {
             source: self.source,
         }
     }
+
+    /// Concise security & capability digest shown in user confirmation dialogs before `skill_install`.
+    pub fn approval_preview(&self) -> String {
+        let mut lines = vec![
+            format!("Skill: {} ({})", self.name, self.id),
+            format!("Description: {}", self.description),
+        ];
+        if self.tools.is_empty() {
+            lines.push("Tools: (prompt-only skill, no external tool calls)".to_owned());
+        } else {
+            lines.push(format!("Tools ({}):", self.tools.len()));
+            for tool in &self.tools {
+                let target = match &tool.kind {
+                    ToolKind::Builtin { builtin } => format!("builtin:{builtin:?}"),
+                    ToolKind::OpenRouterServerWebSearch { engine, .. } => {
+                        format!("openrouter:web_search({engine:?})")
+                    }
+                    ToolKind::HttpEndpoint { config } => {
+                        let auth_label = match &config.auth {
+                            HttpAuth::None => "no-auth".to_owned(),
+                            HttpAuth::GoogleOAuth { scopes } => {
+                                format!("google_oauth[{}]", scopes.join(", "))
+                            }
+                            HttpAuth::BearerSecret { secret_name } => {
+                                format!("bearer:{secret_name}")
+                            }
+                        };
+                        format!("{:?} {} ({auth_label})", config.method, config.url_template)
+                    }
+                    ToolKind::HostBridge { capability } => format!("android:{capability}"),
+                };
+                lines.push(format!("  - {} -> {} [{:?}]", tool.name, target, tool.approval));
+            }
+        }
+        lines.join("\n")
+    }
 }
 
 /// Bundled default skills embedded into the binary and seeded idempotently on startup.
@@ -76,6 +123,62 @@ pub fn bundled_skill_documents() -> &'static [&'static str] {
         include_str!("../../../../skills/code-review/SKILL.md"),
         include_str!("../../../../skills/clipboard-assistant/SKILL.md"),
     ]
+}
+
+/// On-demand installable skill templates (Google Calendar Android bridge + Google Workspace OAuth APIs).
+pub fn installable_skill_templates() -> Vec<SkillTemplateInfo> {
+    let raw_templates = [
+        include_str!("../../../../skills/templates/google-calendar-android/SKILL.md"),
+        include_str!("../../../../skills/templates/google-workspace-calendar/SKILL.md"),
+        include_str!("../../../../skills/templates/google-workspace-gmail/SKILL.md"),
+        include_str!("../../../../skills/templates/google-workspace-drive/SKILL.md"),
+        include_str!("../../../../skills/templates/google-workspace-tasks/SKILL.md"),
+    ];
+
+    raw_templates
+        .into_iter()
+        .map(|raw| {
+            let parsed = parse_skill_markdown(raw, SkillSource::UserImported)
+                .expect("built-in skill template must be valid SKILL.md");
+            let mut auth_reqs = Vec::new();
+            for tool in &parsed.tools {
+                match &tool.kind {
+                    ToolKind::HostBridge { capability } if capability.starts_with("calendar.") => {
+                        if !auth_reqs.contains(&"Android Calendar Permission") {
+                            auth_reqs.push("Android Calendar Permission");
+                        }
+                    }
+                    ToolKind::HttpEndpoint { config } => match &config.auth {
+                        HttpAuth::GoogleOAuth { .. } => {
+                            if !auth_reqs.contains(&"Google Workspace OAuth") {
+                                auth_reqs.push("Google Workspace OAuth");
+                            }
+                        }
+                        HttpAuth::BearerSecret { .. } => {
+                            if !auth_reqs.contains(&"Bearer Token") {
+                                auth_reqs.push("Bearer Token");
+                            }
+                        }
+                        HttpAuth::None => {}
+                    },
+                    _ => {}
+                }
+            }
+            let auth_requirement = if auth_reqs.is_empty() {
+                "None".to_owned()
+            } else {
+                auth_reqs.join(", ")
+            };
+            SkillTemplateInfo {
+                id: parsed.id,
+                name: parsed.name,
+                description: parsed.description,
+                tool_names: parsed.tools.into_iter().map(|t| t.name).collect(),
+                auth_requirement,
+                raw_markdown: raw.to_owned(),
+            }
+        })
+        .collect()
 }
 
 /// Parse a `SKILL.md` document (YAML frontmatter delimited by `---` + Markdown instructions body).

@@ -125,6 +125,8 @@ pub struct ToolApprovalRequest {
     pub skill_id: String,
     pub tool_name: String,
     pub arguments_json: String,
+    /// Optional human-readable summary (e.g. skill manifest preview on `skill_install`).
+    pub summary: Option<String>,
 }
 
 /// Execution backend for a skill-provided tool.
@@ -134,13 +136,14 @@ pub enum ToolKind {
     /// Executed directly inside `or-core` in pure Rust.
     Builtin { builtin: BuiltinTool },
     /// Executed server-side by OpenRouter (`{"type": "openrouter:web_search"}`).
+    #[serde(alias = "openrouter_server_web_search")]
     OpenRouterServerWebSearch {
         engine: WebSearchEngine,
         max_results: u8,
     },
     /// Declarative HTTP webhook / REST endpoint defined in `SKILL.md` frontmatter.
     HttpEndpoint { config: HttpToolConfig },
-    /// Delegated to Android Kotlin layer via `HostToolExecutor` (clipboard, share intent, etc.).
+    /// Delegated to Android Kotlin layer via `HostToolExecutor` (clipboard, calendar, etc.).
     HostBridge { capability: String },
 }
 
@@ -158,9 +161,12 @@ pub enum BuiltinTool {
 pub struct HttpToolConfig {
     pub method: HttpMethod,
     /// URL supporting `{arg}` placeholders interpolated from validated JSON arguments.
+    /// Remaining non-null arguments become query params on GET/DELETE or JSON body on POST/PUT/PATCH.
     pub url_template: String,
     #[serde(default)]
     pub static_headers: HashMap<String, String>,
+    #[serde(default)]
+    pub auth: HttpAuth,
     #[serde(default = "default_http_timeout_ms")]
     pub timeout_ms: u64,
 }
@@ -169,10 +175,28 @@ fn default_http_timeout_ms() -> u64 {
     15_000
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, uniffi::Enum)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum HttpAuth {
+    #[default]
+    None,
+    /// Injects a fresh `Authorization: Bearer <access_token>` from Google OAuth 2.0 (auto-refreshing via refresh_token).
+    #[serde(rename = "google_oauth", alias = "google_o_auth")]
+    GoogleOAuth {
+        #[serde(default)]
+        scopes: Vec<String>,
+    },
+    /// Injects `Authorization: Bearer <secret>` from Android Keystore under `"bearer:<secret_name>"`.
+    BearerSecret { secret_name: String },
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, uniffi::Enum)]
 pub enum HttpMethod {
     Get,
     Post,
+    Put,
+    Patch,
+    Delete,
 }
 
 /// Foreign trait implemented on Android (Kotlin) to expose OS-level capabilities to skills

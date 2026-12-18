@@ -42,6 +42,12 @@ pub enum CoreError {
 
     #[error("Host bridge failure: {reason}")]
     HostBridge { reason: String },
+
+    #[error("Authentication required for {provider}: {detail}")]
+    AuthRequired { provider: String, detail: String },
+
+    #[error("OAuth failure: {reason}")]
+    OAuth { reason: String },
 }
 
 pub type CoreResult<T> = Result<T, CoreError>;

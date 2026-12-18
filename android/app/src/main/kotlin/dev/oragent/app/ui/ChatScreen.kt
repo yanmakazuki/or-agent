@@ -23,6 +23,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -82,10 +83,12 @@ fun ChatScreen(viewModel: ChatViewModel, strings: AppStrings) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
+    val uriHandler = LocalUriHandler.current
 
     var showModelSheet by remember { mutableStateOf(false) }
     var showSkillSheet by remember { mutableStateOf(false) }
     var showApiKeyDialog by remember { mutableStateOf(false) }
+    var showWorkspaceDialog by remember { mutableStateOf(false) }
     var inputPrompt by rememberSaveable { mutableStateOf("") }
 
     val listState = rememberLazyListState()
@@ -172,11 +175,22 @@ fun ChatScreen(viewModel: ChatViewModel, strings: AppStrings) {
                 TextButton(
                     onClick = {
                         scope.launch { drawerState.close() }
+                        showWorkspaceDialog = true
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 2.dp),
+                ) {
+                    Text(strings.googleWorkspaceLabel(state.googleOAuthStatus?.isConnected == true))
+                }
+                TextButton(
+                    onClick = {
+                        scope.launch { drawerState.close() }
                         showApiKeyDialog = true
                     },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(12.dp),
+                        .padding(horizontal = 12.dp, vertical = 4.dp),
                 ) {
                     Text(strings.apiKeyLabel(viewModel.getMaskedApiKeyHint()))
                 }
@@ -326,6 +340,7 @@ fun ChatScreen(viewModel: ChatViewModel, strings: AppStrings) {
     if (showSkillSheet) {
         SkillSheet(
             skills = state.skills,
+            templates = state.skillTemplates,
             activeSkillIds = state.conversation?.activeSkillIds.orEmpty(),
             inspectedSkill = state.inspectedSkill,
             strings = strings,
@@ -347,6 +362,22 @@ fun ChatScreen(viewModel: ChatViewModel, strings: AppStrings) {
                 }
             },
             onDismiss = { showApiKeyDialog = false },
+        )
+    }
+
+    if (showWorkspaceDialog) {
+        WorkspaceAuthDialog(
+            status = state.googleOAuthStatus,
+            isSigningIn = state.isOAuthSigningIn,
+            strings = strings,
+            onSignInPkce = { clientId, clientSecret ->
+                viewModel.startGoogleOAuthPkce(clientId, clientSecret) { authUrl ->
+                    runCatching { uriHandler.openUri(authUrl) }
+                }
+            },
+            onSaveManualToken = viewModel::saveGoogleManualToken,
+            onDisconnect = viewModel::disconnectGoogleOAuth,
+            onDismiss = { showWorkspaceDialog = false },
         )
     }
 
@@ -934,7 +965,10 @@ private fun ToolApprovalDialog(
         onDismissRequest = { onDecision(false) },
         title = { Text(strings.toolApprovalTitle) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
                 Text(
                     text = strings.toolApprovalMessage(request.skillId),
                     style = MaterialTheme.typography.bodySmall,
@@ -944,11 +978,26 @@ private fun ToolApprovalDialog(
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
                 )
-                Text(
-                    text = request.argumentsJson,
-                    style = MaterialTheme.typography.bodySmall,
-                    fontFamily = FontFamily.Monospace,
-                )
+                if (!request.summary.isNullOrBlank()) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        shape = MaterialTheme.shapes.small,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = request.summary.orEmpty(),
+                            style = MaterialTheme.typography.bodySmall,
+                            fontFamily = FontFamily.Monospace,
+                            modifier = Modifier.padding(8.dp),
+                        )
+                    }
+                } else {
+                    Text(
+                        text = request.argumentsJson,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = FontFamily.Monospace,
+                    )
+                }
             }
         },
         dismissButton = {

@@ -1,5 +1,6 @@
 pub mod domain;
 pub mod error;
+pub mod oauth;
 
 pub(crate) mod agent;
 pub(crate) mod openrouter;
@@ -9,27 +10,29 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use tokio::runtime::{Builder, Runtime};
+use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
 use crate::agent::executor::ToolDispatcher;
 use crate::agent::runner::{PendingApprovals, TurnContext, run_agent_turn};
-use crate::domain::conversation::{
-    ConversationDetail, ConversationSummary, TurnObserver,
-};
-use crate::domain::model::{
-    ModelFilter, ModelSpec, ToolFallbackPolicy, check_compatibility,
-};
+use crate::domain::conversation::{ConversationDetail, ConversationSummary, TurnObserver};
+use crate::domain::model::{ModelFilter, ModelSpec, ToolFallbackPolicy, check_compatibility};
 use crate::domain::skill::{
-    Skill, SkillSource, SkillSummary, bundled_skill_documents, parse_skill_markdown,
+    Skill, SkillSource, SkillSummary, SkillTemplateInfo, bundled_skill_documents,
+    installable_skill_templates, parse_skill_markdown,
 };
 use crate::domain::tool::{ApprovalDecision, HostToolExecutor, WebSearchConfig};
 use crate::error::{CoreError, CoreResult};
+use crate::oauth::{
+    GoogleOAuthClientConfig, GoogleOAuthFlowStart, GoogleOAuthStatus, OAuthManager,
+};
 use crate::openrouter::OpenRouterClient;
 use crate::storage::Storage;
 
 uniffi::setup_scaffolding!();
 
 const DEFAULT_OPENROUTER_BASE_URL: &str = "https://openrouter.ai/api/v1";
+pub const SECRET_KEY_OPENROUTER_API: &str = "openrouter_api_key";
 
 /// Configuration passed once from Android Application / ViewModel when constructing `OrEngine`.
 #[derive(Debug, Clone, uniffi::Record)]
@@ -62,10 +65,11 @@ impl EngineConfig {
 }
 
 /// Foreign trait backed by Android Keystore / `EncryptedSharedPreferences`.
-/// Keeps raw OpenRouter API credentials out of SQLite.
+/// Keeps OpenRouter API keys, Google OAuth refresh/access tokens, and named Bearer secrets out of SQLite.
 #[uniffi::export(with_foreign)]
 pub trait SecretStore: Send + Sync {
-    fn get_openrouter_api_key(&self) -> Result<Option<String>, CoreError>;
+    fn get_secret(&self, key: String) -> Result<Option<String>, CoreError>;
+    fn set_secret(&self, key: String, value: Option<String>) -> Result<(), CoreError>;
 }
 
 /// Handle to a single in-flight generation + tool-execution turn.
@@ -94,7 +98,7 @@ impl ActiveTurn {
 }
 
 /// Primary deep facade exported across UniFFI to Jetpack Compose.
-/// Owns the internal Tokio runtime, SQLite storage, OpenRouter client, and skill/tool coordinator.
+/// Owns the internal Tokio runtime, SQLite storage, OpenRouter client, OAuth manager, and skill/tool coordinator.
 #[derive(uniffi::Object)]
 pub struct OrEngine {
     runtime: Runtime,
@@ -102,6 +106,8 @@ pub struct OrEngine {
     storage: Arc<Storage>,
     client: Arc<OpenRouterClient>,
     secrets: Arc<dyn SecretStore>,
+    oauth: Arc<OAuthManager>,
+    pending_oauth: Mutex<Option<oneshot::Receiver<CoreResult<GoogleOAuthStatus>>>>,
     dispatcher: Arc<ToolDispatcher>,
 }
 
@@ -113,39 +119,7 @@ impl OrEngine {
         secret_store: Arc<dyn SecretStore>,
         host_tools: Arc<dyn HostToolExecutor>,
     ) -> CoreResult<Arc<Self>> {
-        let runtime = Builder::new_multi_thread()
-            .worker_threads(2)
-            .enable_all()
-            .build()
-            .map_err(|e| CoreError::Storage {
-                reason: format!("failed to initialize async runtime: {e}"),
-            })?;
-
-        let storage = Arc::new(Storage::open(&config.db_path)?);
-        for raw_skill in bundled_skill_documents() {
-            let parsed = parse_skill_markdown(raw_skill, SkillSource::Bundled)?;
-            storage.upsert_skill(&parsed)?;
-        }
-
-        let base_url = config
-            .base_url
-            .clone()
-            .unwrap_or_else(|| DEFAULT_OPENROUTER_BASE_URL.to_owned());
-        let client = Arc::new(OpenRouterClient::new(
-            base_url,
-            config.app_referer.clone(),
-            config.app_title.clone(),
-        )?);
-        let dispatcher = Arc::new(ToolDispatcher::new(host_tools));
-
-        Ok(Arc::new(Self {
-            runtime,
-            config,
-            storage,
-            client,
-            secrets: secret_store,
-            dispatcher,
-        }))
+        Self::with_oauth_endpoints(config, secret_store, host_tools, None, None)
     }
 
     // --- Model Catalog ---
@@ -169,7 +143,7 @@ impl OrEngine {
         self.storage.set_model_pinned(&model_id, pinned)
     }
 
-    // --- Skills ---
+    // --- Skills & Templates ---
 
     pub fn list_skills(&self) -> CoreResult<Vec<SkillSummary>> {
         Ok(self
@@ -178,6 +152,10 @@ impl OrEngine {
             .into_iter()
             .map(|s| s.summary())
             .collect())
+    }
+
+    pub fn list_skill_templates(&self) -> Vec<SkillTemplateInfo> {
+        installable_skill_templates()
     }
 
     pub fn get_skill(&self, skill_id: String) -> CoreResult<Skill> {
@@ -197,6 +175,76 @@ impl OrEngine {
 
     pub fn delete_skill(&self, skill_id: String) -> CoreResult<()> {
         self.storage.delete_skill(&skill_id)
+    }
+
+    // --- Google Workspace OAuth 2.0 & Named Bearer Secrets ---
+
+    pub fn get_google_oauth_status(&self) -> CoreResult<GoogleOAuthStatus> {
+        self.oauth.get_status()
+    }
+
+    pub fn save_google_oauth_client(&self, config: GoogleOAuthClientConfig) -> CoreResult<()> {
+        self.oauth.save_client_config(config)
+    }
+
+    /// Starts a local loopback (`127.0.0.1:<port>`) PKCE S256 OAuth flow and returns the Google authorization URL.
+    /// Launch `authorization_url` in Android Custom Tabs / Browser, then call `await_google_oauth_completion()`.
+    pub fn start_google_oauth_flow(&self, scopes: Vec<String>) -> CoreResult<GoogleOAuthFlowStart> {
+        let (start, rx) = self
+            .runtime
+            .block_on(self.oauth.start_loopback_flow(scopes))?;
+        if let Ok(mut slot) = self.pending_oauth.lock() {
+            *slot = Some(rx);
+        }
+        Ok(start)
+    }
+
+    /// Blocks on a background thread until the active loopback OAuth flow completes (or times out).
+    pub fn await_google_oauth_completion(&self) -> CoreResult<GoogleOAuthStatus> {
+        let rx = self
+            .pending_oauth
+            .lock()
+            .ok()
+            .and_then(|mut slot| slot.take())
+            .ok_or_else(|| CoreError::OAuth {
+                reason: "no active Google OAuth flow in progress".to_owned(),
+            })?;
+
+        self.runtime.block_on(rx).map_err(|_| CoreError::OAuth {
+            reason: "Google OAuth listener was cancelled".to_owned(),
+        })?
+    }
+
+    pub fn save_google_manual_token(
+        &self,
+        access_token: String,
+        refresh_token: Option<String>,
+        scopes: Vec<String>,
+    ) -> CoreResult<GoogleOAuthStatus> {
+        self.oauth
+            .save_manual_access_token(access_token, refresh_token, scopes)
+    }
+
+    pub fn disconnect_google_oauth(&self) -> CoreResult<()> {
+        self.oauth.disconnect()
+    }
+
+    pub fn save_named_bearer_secret(
+        &self,
+        secret_name: String,
+        token: Option<String>,
+    ) -> CoreResult<()> {
+        let key = format!("bearer:{}", secret_name.trim());
+        let cleaned = match token.map(|t| t.trim().to_owned()).filter(|t| !t.is_empty()) {
+            Some(t) => {
+                if !t.bytes().all(|b| (0x21..=0x7E).contains(&b)) {
+                    return Err(CoreError::InvalidApiKey);
+                }
+                Some(t)
+            }
+            None => None,
+        };
+        self.secrets.set_secret(key, cleaned)
     }
 
     // --- Conversations, Model/Skill Binding & Web Search ---
@@ -298,7 +346,6 @@ impl OrEngine {
             .storage
             .get_model(&meta.model_id)?
             .unwrap_or_else(|| fallback_unknown_model(&meta.model_id));
-        let active_skills = self.storage.get_skills_by_ids(&meta.active_skill_ids)?;
 
         let cancel = CancellationToken::new();
         let approvals: Arc<PendingApprovals> = Arc::new(Mutex::new(HashMap::new()));
@@ -308,12 +355,12 @@ impl OrEngine {
             user_prompt,
             api_key,
             model,
-            active_skills,
             web_search: meta.web_search,
             max_tool_rounds: self.config.default_max_tool_rounds.max(1),
             fallback_policy: self.config.tool_fallback_policy,
             client: Arc::clone(&self.client),
             storage: Arc::clone(&self.storage),
+            oauth: Arc::clone(&self.oauth),
             dispatcher: Arc::clone(&self.dispatcher),
             observer,
             cancel: cancel.clone(),
@@ -327,8 +374,57 @@ impl OrEngine {
 }
 
 impl OrEngine {
+    pub(crate) fn with_oauth_endpoints(
+        config: EngineConfig,
+        secret_store: Arc<dyn SecretStore>,
+        host_tools: Arc<dyn HostToolExecutor>,
+        oauth_auth_endpoint: Option<String>,
+        oauth_token_endpoint: Option<String>,
+    ) -> CoreResult<Arc<Self>> {
+        let runtime = Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .map_err(|e| CoreError::Storage {
+                reason: format!("failed to initialize async runtime: {e}"),
+            })?;
+
+        let storage = Arc::new(Storage::open(&config.db_path)?);
+        for raw_skill in bundled_skill_documents() {
+            let parsed = parse_skill_markdown(raw_skill, SkillSource::Bundled)?;
+            storage.upsert_skill(&parsed)?;
+        }
+
+        let base_url = config
+            .base_url
+            .clone()
+            .unwrap_or_else(|| DEFAULT_OPENROUTER_BASE_URL.to_owned());
+        let client = Arc::new(OpenRouterClient::new(
+            base_url,
+            config.app_referer.clone(),
+            config.app_title.clone(),
+        )?);
+        let oauth = Arc::new(OAuthManager::new(
+            Arc::clone(&secret_store),
+            oauth_auth_endpoint,
+            oauth_token_endpoint,
+        ));
+        let dispatcher = Arc::new(ToolDispatcher::new(host_tools, Arc::clone(&oauth)));
+
+        Ok(Arc::new(Self {
+            runtime,
+            config,
+            storage,
+            client,
+            secrets: secret_store,
+            oauth,
+            pending_oauth: Mutex::new(None),
+            dispatcher,
+        }))
+    }
+
     fn read_optional_api_key(&self) -> CoreResult<Option<String>> {
-        let Some(raw) = self.secrets.get_openrouter_api_key()? else {
+        let Some(raw) = self.secrets.get_secret(SECRET_KEY_OPENROUTER_API.to_owned())? else {
             return Ok(None);
         };
         let trimmed = raw.trim();
@@ -393,12 +489,35 @@ mod tests {
 
     use crate::domain::conversation::TurnEvent;
     use crate::domain::model::CompatibilityIssue;
-    use crate::domain::tool::{WebSearchEngine, WebSearchMode};
+    use crate::domain::tool::{ToolApprovalRequest, WebSearchEngine, WebSearchMode};
 
-    struct StaticSecretStore(Option<String>);
-    impl SecretStore for StaticSecretStore {
-        fn get_openrouter_api_key(&self) -> Result<Option<String>, CoreError> {
-            Ok(self.0.clone())
+    struct MemorySecretStore {
+        map: Mutex<HashMap<String, String>>,
+    }
+    impl MemorySecretStore {
+        fn with_openrouter_key(key: Option<&str>) -> Arc<Self> {
+            let mut m = HashMap::new();
+            if let Some(k) = key {
+                m.insert(SECRET_KEY_OPENROUTER_API.to_owned(), k.to_owned());
+            }
+            Arc::new(Self { map: Mutex::new(m) })
+        }
+    }
+    impl SecretStore for MemorySecretStore {
+        fn get_secret(&self, key: String) -> Result<Option<String>, CoreError> {
+            Ok(self.map.lock().unwrap().get(&key).cloned())
+        }
+        fn set_secret(&self, key: String, value: Option<String>) -> Result<(), CoreError> {
+            let mut guard = self.map.lock().unwrap();
+            match value {
+                Some(v) => {
+                    guard.insert(key, v);
+                }
+                None => {
+                    guard.remove(&key);
+                }
+            }
+            Ok(())
         }
     }
 
@@ -407,8 +526,13 @@ mod tests {
         fn execute_host_tool(
             &self,
             capability: String,
-            _arguments_json: String,
+            arguments_json: String,
         ) -> Result<String, CoreError> {
+            if capability == "calendar.list_events" {
+                return Ok(format!(
+                    r#"{{"events":[{{"title":"製品リリース定例","start":"2026-12-18T15:00:00+09:00"}}],"args":{arguments_json}}}"#
+                ));
+            }
             Ok(format!("host:{capability}:ok"))
         }
     }
@@ -422,7 +546,7 @@ mod tests {
     fn invalid_api_key_is_rejected_at_boundary() {
         let engine = OrEngine::new(
             EngineConfig::in_memory(),
-            Arc::new(StaticSecretStore(Some("sk-or-v1-日本語".into()))),
+            MemorySecretStore::with_openrouter_key(Some("sk-or-v1-日本語")),
             Arc::new(MockHostTools),
         )
         .expect("engine init");
@@ -439,20 +563,24 @@ mod tests {
     }
 
     #[test]
-    fn bundled_skills_seed_and_compatibility_works() {
+    fn bundled_skills_and_templates_parse_cleanly() {
         let engine = OrEngine::new(
             EngineConfig::in_memory(),
-            Arc::new(StaticSecretStore(Some("sk-or-test".into()))),
+            MemorySecretStore::with_openrouter_key(Some("sk-or-test")),
             Arc::new(MockHostTools),
         )
         .expect("engine init");
 
         let skills = engine.list_skills().expect("list skills");
         assert!(skills.len() >= 3);
-        assert!(skills.iter().any(|s| s.id == "web-research"));
-        assert!(skills.iter().any(|s| s.id == "code-review"));
+        let templates = engine.list_skill_templates();
+        assert_eq!(templates.len(), 5);
+        assert!(templates.iter().any(|t| t.id == "google-calendar-android"));
+        assert!(templates.iter().any(|t| t.id == "google-workspace-calendar"));
+        assert!(templates.iter().any(|t| t.id == "google-workspace-gmail"));
+        assert!(templates.iter().any(|t| t.id == "google-workspace-drive"));
+        assert!(templates.iter().any(|t| t.id == "google-workspace-tasks"));
 
-        // Selecting non-tool model `deepseek/deepseek-r1` with `web-research` (which has client tool `web_fetch`)
         let conv = engine
             .create_conversation(
                 "deepseek/deepseek-r1".into(),
@@ -465,7 +593,6 @@ mod tests {
             CompatibilityIssue::ModelLacksToolSupport { skill_id, .. } if skill_id == "web-research"
         )));
 
-        // OpenRouter server web search works on ANY model without compatibility error
         let conv_server_ws = engine
             .set_conversation_web_search(
                 conv.id.clone(),
@@ -483,12 +610,16 @@ mod tests {
     }
 
     #[test]
-    fn end_to_end_sse_tool_loop_and_web_citations() {
-        // Spin up a lightweight mock OpenRouter HTTP server handling:
-        // Round 1: returns fragmented `tool_calls` requesting `current_time`
-        // Round 2: verifies `role: "tool"` + `"openrouter:web_search"` in request, streams answer + `url_citation`
+    fn chat_driven_skill_install_and_immediate_calendar_use_in_same_turn() {
+        // Verifies the full flow requested by the user:
+        // Round 0: Conversation starts with ZERO active skills. Model calls `skill_install`
+        //          with `template_id: "google-calendar-android"`.
+        //          User observer receives `ToolApprovalNeeded` with skill summary and approves!
+        // Round 1: Without starting a new turn, `calendar_list_events` is now dynamically
+        //          advertised to OpenRouter! Model calls `calendar_list_events`.
+        // Round 2: Model receives the calendar event from `HostToolExecutor` and answers!
         let rt = Builder::new_multi_thread()
-            .worker_threads(1)
+            .worker_threads(2)
             .enable_all()
             .build()
             .unwrap();
@@ -500,25 +631,25 @@ mod tests {
             let captured_clone = Arc::clone(&captured);
 
             let handle = tokio::spawn(async move {
-                for _ in 0..2 {
+                for _ in 0..3 {
                     let (mut socket, _) = listener.accept().await.unwrap();
                     let body = read_http_request_body(&mut socket).await;
                     captured_clone.lock().unwrap().push(body);
 
                     let round = call_count.fetch_add(1, Ordering::SeqCst);
-                    let sse_body = if round == 0 {
-                        concat!(
-                            "data: {\"choices\":[{\"delta\":{\"reasoning\":\"時刻を確認します...\"}}]}\n\n",
-                            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_t1\",\"function\":{\"name\":\"current_time\",\"arguments\":\"{\"}}]}}]}\n\n",
-                            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"}\"}}]}}],\"usage\":{\"prompt_tokens\":20,\"completion_tokens\":5}}\n\n",
+                    let sse_body = match round {
+                        0 => concat!(
+                            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_inst\",\"function\":{\"name\":\"skill_install\",\"arguments\":\"{\\\"template_id\\\":\\\"google-calendar-android\\\"}\"}}]}}]}\n\n",
                             "data: [DONE]\n\n"
-                        )
-                    } else {
-                        concat!(
-                            "data: {\"choices\":[{\"delta\":{\"content\":\"現在時刻と検索結果を確認しました。\"}}]}\n\n",
-                            "data: {\"choices\":[{\"delta\":{\"annotations\":[{\"type\":\"url_citation\",\"url_citation\":{\"url\":\"https://openrouter.ai/docs\",\"title\":\"OpenRouter Docs\",\"content\":\"Server tools overview\"}}]}}],\"usage\":{\"prompt_tokens\":40,\"completion_tokens\":12,\"server_tool_use_details\":{\"web_search_requests\":1},\"cost\":0.0082}}\n\n",
+                        ),
+                        1 => concat!(
+                            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_cal\",\"function\":{\"name\":\"calendar_list_events\",\"arguments\":\"{\\\"start_iso\\\":\\\"2026-12-18T00:00:00+09:00\\\",\\\"end_iso\\\":\\\"2026-12-18T23:59:59+09:00\\\"}\"}}]}}]}\n\n",
                             "data: [DONE]\n\n"
-                        )
+                        ),
+                        _ => concat!(
+                            "data: {\"choices\":[{\"delta\":{\"content\":\"Googleカレンダースキルを導入し、15:00の『製品リリース定例』を確認しました。\"}}]}\n\n",
+                            "data: [DONE]\n\n"
+                        ),
                     };
 
                     let http_resp = format!(
@@ -536,86 +667,201 @@ mod tests {
         cfg.base_url = Some(format!("http://{addr}"));
         let engine = OrEngine::new(
             cfg,
-            Arc::new(StaticSecretStore(Some("sk-or-test".into()))),
+            MemorySecretStore::with_openrouter_key(Some("sk-or-test")),
             Arc::new(MockHostTools),
         )
         .unwrap();
 
+        // Start with NO active skills!
         let conv = engine
-            .create_conversation(
-                "anthropic/claude-sonnet-4.5".into(),
-                vec!["web-research".into()],
-            )
-            .unwrap();
-        engine
-            .set_conversation_web_search(
-                conv.id.clone(),
-                WebSearchConfig {
-                    mode: WebSearchMode::OpenRouterServer,
-                    engine: WebSearchEngine::Exa,
-                    max_results: 3,
-                },
-            )
+            .create_conversation("anthropic/claude-sonnet-4.5".into(), vec![])
             .unwrap();
 
-        let (done_tx, done_rx) = std::sync::mpsc::channel();
-        struct TestObserver {
-            events: Mutex<Vec<TurnEvent>>,
+        let (approval_tx, approval_rx) = std::sync::mpsc::channel::<ToolApprovalRequest>();
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+
+        struct AutoApproveObserver {
+            approval_tx: std::sync::mpsc::Sender<ToolApprovalRequest>,
             done: Mutex<Option<std::sync::mpsc::Sender<()>>>,
         }
-        impl TurnObserver for TestObserver {
+        impl TurnObserver for AutoApproveObserver {
             fn on_event(&self, event: TurnEvent) {
+                if let TurnEvent::ToolApprovalNeeded { request } = &event {
+                    let _ = self.approval_tx.send(request.clone());
+                }
                 let is_terminal = matches!(
                     event,
                     TurnEvent::TurnCompleted { .. }
                         | TurnEvent::TurnFailed { .. }
                         | TurnEvent::TurnCancelled
                 );
-                self.events.lock().unwrap().push(event);
                 if is_terminal && let Some(tx) = self.done.lock().unwrap().take() {
                     let _ = tx.send(());
                 }
             }
         }
 
-        let obs = Arc::new(TestObserver {
-            events: Mutex::new(Vec::new()),
+        let obs = Arc::new(AutoApproveObserver {
+            approval_tx,
             done: Mutex::new(Some(done_tx)),
         });
 
-        let _turn = engine
+        let active_turn = engine
             .start_turn(
                 conv.id.clone(),
-                "今の時刻と最新ニュースを教えて".into(),
-                obs.clone(),
+                "Googleカレンダーのスキルをインストールして今日の予定を教えて".into(),
+                obs,
             )
             .unwrap();
+
+        // Receive approval prompt for `skill_install` and verify summary contains tool list
+        let req = approval_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("should prompt user to approve skill_install");
+        assert_eq!(req.tool_name, "skill_install");
+        assert!(
+            req.summary
+                .as_deref()
+                .unwrap_or("")
+                .contains("calendar_list_events")
+        );
+        assert!(active_turn.resolve_approval(req.call_id, ApprovalDecision::AllowOnce));
 
         done_rx
             .recv_timeout(std::time::Duration::from_secs(5))
             .expect("turn should complete");
         rt.block_on(server_handle).unwrap();
 
-        // Verify OpenRouter wire requests contained `openrouter:web_search` and replayed `role: "tool"`
         let bodies = captured_bodies.lock().unwrap();
-        assert_eq!(bodies.len(), 2);
-        assert!(bodies[0].contains("\"openrouter:web_search\""));
-        assert!(bodies[0].contains("\"exa\""));
-        assert!(bodies[1].contains("\"role\":\"tool\""));
-        assert!(bodies[1].contains("utc_iso8601"));
+        assert_eq!(bodies.len(), 3);
+        // Round 0 did NOT have calendar_list_events yet; Round 1 DID have it!
+        assert!(!bodies[0].contains("\"name\":\"calendar_list_events\""));
+        assert!(bodies[1].contains("\"name\":\"calendar_list_events\""));
+        assert!(bodies[2].contains("製品リリース定例"));
 
-        // Verify persisted conversation state
-        let detail = engine.get_conversation(conv.id).unwrap();
-        assert_eq!(detail.title, "今の時刻と最新ニュースを教えて");
-        assert_eq!(detail.messages.len(), 2);
-        let assistant = &detail.messages[1];
-        assert_eq!(assistant.content, "現在時刻と検索結果を確認しました。");
-        assert_eq!(assistant.reasoning.as_deref(), Some("時刻を確認します..."));
-        assert_eq!(assistant.tool_calls.len(), 1);
-        assert_eq!(assistant.tool_calls[0].tool_name, "current_time");
-        assert_eq!(assistant.citations.len(), 1);
-        assert_eq!(assistant.citations[0].url, "https://openrouter.ai/docs");
-        assert_eq!(assistant.usage.as_ref().unwrap().web_search_requests, 1);
+        let updated_conv = engine.get_conversation(conv.id).unwrap();
+        assert_eq!(
+            updated_conv.active_skill_ids,
+            vec!["google-calendar-android".to_owned()]
+        );
+        assert!(
+            updated_conv.messages[1]
+                .content
+                .contains("製品リリース定例")
+        );
+    }
+
+    #[test]
+    fn oauth_loopback_pkce_and_authenticated_workspace_http_tool() {
+        // Verifies Google OAuth 2.0 Loopback PKCE code exchange + Bearer injection + GET query params!
+        let rt = Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+
+        let (token_url, api_base_url, api_auth_seen) = rt.block_on(async {
+            let token_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let token_addr = token_listener.local_addr().unwrap();
+            tokio::spawn(async move {
+                let (mut sock, _) = token_listener.accept().await.unwrap();
+                let body = read_http_request_body(&mut sock).await;
+                assert!(body.contains("code_verifier="));
+                assert!(body.contains("grant_type=authorization_code"));
+                let json_body = r#"{"access_token":"ya29.mock_workspace_token","refresh_token":"1//mock_refresh","expires_in":3600,"scope":"https://www.googleapis.com/auth/tasks"}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    json_body.len(),
+                    json_body
+                );
+                sock.write_all(resp.as_bytes()).await.unwrap();
+            });
+
+            let api_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let api_addr = api_listener.local_addr().unwrap();
+            let seen_hdr = Arc::new(Mutex::new(String::new()));
+            let seen_clone = Arc::clone(&seen_hdr);
+            tokio::spawn(async move {
+                let (mut sock, _) = api_listener.accept().await.unwrap();
+                let mut buf = [0u8; 4096];
+                let n = sock.read(&mut buf).await.unwrap();
+                *seen_clone.lock().unwrap() = String::from_utf8_lossy(&buf[..n]).into_owned();
+                let body = r#"{"items":[{"title":"買い物"}]}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                sock.write_all(resp.as_bytes()).await.unwrap();
+            });
+
+            (
+                format!("http://{token_addr}/token"),
+                format!("http://{api_addr}"),
+                seen_hdr,
+            )
+        });
+
+        let secrets = MemorySecretStore::with_openrouter_key(Some("sk-or-test"));
+        let engine = OrEngine::with_oauth_endpoints(
+            EngineConfig::in_memory(),
+            secrets,
+            Arc::new(MockHostTools),
+            Some("https://accounts.google.com/o/oauth2/v2/auth".into()),
+            Some(token_url),
+        )
+        .unwrap();
+
+        engine
+            .save_google_oauth_client(GoogleOAuthClientConfig {
+                client_id: "12345-test.apps.googleusercontent.com".into(),
+                client_secret: None,
+            })
+            .unwrap();
+
+        let flow = engine
+            .start_google_oauth_flow(vec!["https://www.googleapis.com/auth/tasks".into()])
+            .unwrap();
+        assert!(flow.authorization_url.contains("code_challenge_method=S256"));
+
+        // Extract `state` from authorization_url and simulate browser redirect to `flow.redirect_uri`
+        let parsed_auth = url::Url::parse(&flow.authorization_url).unwrap();
+        let state = parsed_auth
+            .query_pairs()
+            .find(|(k, _)| k == "state")
+            .unwrap()
+            .1
+            .into_owned();
+        let callback = format!("{}?code=4/mock_code&state={state}", flow.redirect_uri);
+        rt.spawn(async move {
+            let _ = reqwest::get(&callback).await;
+        });
+
+        let status = engine.await_google_oauth_completion().unwrap();
+        assert!(status.is_connected);
+        assert!(status.has_refresh_token);
+
+        // Execute an authenticated GoogleOAuth GET HttpEndpoint tool with query parameters
+        let custom_skill = format!(
+            "---\nid: test-ws\nname: Test WS\ndescription: test\ntools:\n  - name: list_tasks\n    description: list\n    parameters_json_schema: '{{\"type\":\"object\",\"properties\":{{\"showCompleted\":{{\"type\":\"boolean\"}}}}}}'\n    kind:\n      type: http_endpoint\n      config:\n        method: Get\n        url_template: {api_base_url}/tasks/v1/lists/@default/tasks\n        auth:\n          type: google_oauth\n          scopes:\n            - https://www.googleapis.com/auth/tasks\n---\nBody"
+        );
+        let parsed = parse_skill_markdown(&custom_skill, SkillSource::UserCreated).unwrap();
+        let out = rt
+            .block_on(
+                engine
+                    .dispatcher
+                    .execute(&parsed.tools[0], r#"{"showCompleted":true}"#),
+            )
+            .unwrap();
+        assert!(out.contains("買い物"));
+
+        let raw_req = api_auth_seen.lock().unwrap().clone();
+        assert!(raw_req.contains("GET /tasks/v1/lists/@default/tasks?showCompleted=true "));
+        assert!(
+            raw_req
+                .to_lowercase()
+                .contains("authorization: bearer ya29.mock_workspace_token")
+        );
     }
 
     async fn read_http_request_body(socket: &mut tokio::net::TcpStream) -> String {

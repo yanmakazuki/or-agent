@@ -15,6 +15,7 @@ interface AppStrings {
     val keyConfigured: String
     val keyNotSet: String
     fun apiKeyLabel(maskedHint: String?): String
+    fun googleWorkspaceLabel(connected: Boolean): String
     val settings: String
     val language: String
     val theme: String
@@ -76,6 +77,19 @@ interface AppStrings {
     val cancel: String
     val save: String
 
+    // Google Workspace OAuth dialog
+    val workspaceDialogTitle: String
+    val workspaceStatusConnected: String
+    val workspaceStatusNotConnected: String
+    val workspaceHintBody: String
+    val workspaceClientIdLabel: String
+    val workspaceClientSecretLabel: String
+    val workspaceSignInBrowser: String
+    val workspaceSigningIn: String
+    val workspaceManualTokenLabel: String
+    val workspaceSaveManualToken: String
+    val workspaceDisconnect: String
+
     // Tool approval
     val toolApprovalTitle: String
     fun toolApprovalMessage(skillId: String): String
@@ -93,12 +107,14 @@ interface AppStrings {
     val filterVision: String
     val autoOrFree: String
 
-    // Skills
+    // Skills & Templates
     val skillsTitle: String
     val addSkillMd: String
     val skillsSubtitle: String
     val bundledBadge: String
     val customBadge: String
+    val templatesSectionTitle: String
+    val installTemplateButton: String
     val viewDetails: String
     val skillInstructionsLabel: String
     val noInstructions: String
@@ -122,6 +138,8 @@ interface AppStrings {
     fun errNetwork(reason: String): String
     fun errStorage(reason: String): String
     fun errHostBridge(reason: String): String
+    fun errAuthRequired(provider: String, detail: String): String
+    fun errOAuth(reason: String): String
     val errUnknown: String
     val apiKeyInvalidCharsMessage: String
 }
@@ -137,6 +155,8 @@ object JapaneseStrings : AppStrings {
     override val keyNotSet = "Key未設定"
     override fun apiKeyLabel(maskedHint: String?) =
         if (maskedHint != null) "APIキー設定 ($maskedHint)" else "OpenRouter APIキーを設定"
+    override fun googleWorkspaceLabel(connected: Boolean) =
+        if (connected) "Google Workspace 連携済み ✓" else "Google Workspace 連携"
     override val settings = "設定"
     override val language = "言語"
     override val theme = "テーマ"
@@ -160,7 +180,7 @@ object JapaneseStrings : AppStrings {
 
     override val placeholderTitle = "OpenRouter + スキル対応チャット"
     override val placeholderBody =
-        "上部のモデルバーからモデルを切り替え、下部のチップからWeb検索やSKILL.mdを有効化できます。"
+        "チャットで「Googleカレンダーのスキルをインストールして」と指示するか、下部のチップからスキルやWeb検索を有効化できます。"
     override val chooseModel = "モデルを選ぶ"
     override val manageSkills = "スキルを設定"
 
@@ -201,9 +221,22 @@ object JapaneseStrings : AppStrings {
     override val cancel = "キャンセル"
     override val save = "保存"
 
-    override val toolApprovalTitle = "ツール実行の確認"
+    override val workspaceDialogTitle = "Google Workspace 連携"
+    override val workspaceStatusConnected = "状態: OAuthトークン連携済み (Keystore暗号化保存)"
+    override val workspaceStatusNotConnected = "状態: 未連携（端末同期カレンダーはOAuth不要で利用可能）"
+    override val workspaceHintBody =
+        "Gmail・Drive・Tasks 等のREST APIスキルを使う場合は、Google Cloud の Desktop OAuth Client ID を入力してPKCEログインするか、アクセストークンを保存してください。"
+    override val workspaceClientIdLabel = "OAuth Client ID (.apps.googleusercontent.com)"
+    override val workspaceClientSecretLabel = "Client Secret (任意)"
+    override val workspaceSignInBrowser = "ブラウザでGoogleログイン (PKCE)"
+    override val workspaceSigningIn = "ブラウザ認証を待機中…"
+    override val workspaceManualTokenLabel = "または Access Token (ya29....) を直接貼り付け"
+    override val workspaceSaveManualToken = "トークンを保存"
+    override val workspaceDisconnect = "連携解除"
+
+    override val toolApprovalTitle = "ツール・スキル実行の確認"
     override fun toolApprovalMessage(skillId: String) =
-        "スキル「$skillId」が以下のツール実行を要求しています:"
+        "「$skillId」が以下の操作の許可を求めています:"
     override val deny = "拒否"
     override val allowAndRun = "許可して実行"
 
@@ -219,9 +252,12 @@ object JapaneseStrings : AppStrings {
 
     override val skillsTitle = "スキル管理"
     override val addSkillMd = "＋ SKILL.md 追加"
-    override val skillsSubtitle = "有効にしたスキルのシステム指示とツール定義が現在のチャットに適用されます。"
+    override val skillsSubtitle =
+        "チャットから指示してスキルを追加することも、下のテンプレートからワンタップで追加することもできます。"
     override val bundledBadge = "同梱"
     override val customBadge = "カスタム"
+    override val templatesSectionTitle = "テンプレートから追加 (Google Calendar / Workspace)"
+    override val installTemplateButton = "追加して有効化"
     override val viewDetails = "詳細を見る"
     override val skillInstructionsLabel = "システム指示:"
     override val noInstructions = "(指示本文なし)"
@@ -241,7 +277,7 @@ tools:
     description: OpenRouterのWeb検索を実行します
     approval: AlwaysAllow
     kind:
-      type: open_router_server_web_search
+      type: openrouter_server_web_search
       engine: Auto
       max_results: 5
 ---
@@ -251,7 +287,7 @@ tools:
     override val errMissingApiKey =
         "OpenRouter APIキーが設定されていません。右上の「Key」から保存してください。"
     override val errInvalidApiKey =
-        "OpenRouter APIキーに使用できない文字が含まれています。半角英数字のみで再入力してください。"
+        "APIキーまたはトークンに使用できない文字が含まれています。半角英数字のみで再入力してください。"
     override fun errModelNotFound(modelId: String) = "モデルが見つかりません: $modelId"
     override fun errSkillNotFound(skillId: String) = "スキルが見つかりません: $skillId"
     override fun errConversationNotFound(conversationId: String) = "会話が見つかりません: $conversationId"
@@ -264,6 +300,8 @@ tools:
     override fun errNetwork(reason: String) = "通信エラー: $reason"
     override fun errStorage(reason: String) = "ストレージエラー: $reason"
     override fun errHostBridge(reason: String) = "Android連携エラー: $reason"
+    override fun errAuthRequired(provider: String, detail: String) = "認証が必要 ($provider): $detail"
+    override fun errOAuth(reason: String) = "OAuth認証エラー: $reason"
     override val errUnknown = "不明なエラーが発生しました"
     override val apiKeyInvalidCharsMessage =
         "APIキーに使用できない文字が含まれています。半角英数字のみで入力してください。"
@@ -280,6 +318,8 @@ object EnglishStrings : AppStrings {
     override val keyNotSet = "No Key"
     override fun apiKeyLabel(maskedHint: String?) =
         if (maskedHint != null) "API key ($maskedHint)" else "Set OpenRouter API key"
+    override fun googleWorkspaceLabel(connected: Boolean) =
+        if (connected) "Google Workspace Connected ✓" else "Google Workspace Auth"
     override val settings = "Settings"
     override val language = "Language"
     override val theme = "Theme"
@@ -303,7 +343,7 @@ object EnglishStrings : AppStrings {
 
     override val placeholderTitle = "OpenRouter Chat with Skills"
     override val placeholderBody =
-        "Switch models from the top bar, and enable web search or SKILL.md tools from the chips below."
+        "Ask in chat to install a skill (e.g. \"Install the Google Calendar skill\"), or enable web search and skills below."
     override val chooseModel = "Choose Model"
     override val manageSkills = "Manage Skills"
 
@@ -344,9 +384,22 @@ object EnglishStrings : AppStrings {
     override val cancel = "Cancel"
     override val save = "Save"
 
-    override val toolApprovalTitle = "Confirm tool execution"
+    override val workspaceDialogTitle = "Google Workspace Integration"
+    override val workspaceStatusConnected = "Status: OAuth connected (encrypted in Android Keystore)"
+    override val workspaceStatusNotConnected = "Status: Not connected (Device-synced Calendar works without OAuth)"
+    override val workspaceHintBody =
+        "To use Gmail, Drive, or Tasks REST API skills, enter a Google Cloud Desktop OAuth Client ID and sign in via PKCE, or paste an access token."
+    override val workspaceClientIdLabel = "OAuth Client ID (.apps.googleusercontent.com)"
+    override val workspaceClientSecretLabel = "Client Secret (optional)"
+    override val workspaceSignInBrowser = "Sign in with Google (PKCE)"
+    override val workspaceSigningIn = "Waiting for browser sign-in…"
+    override val workspaceManualTokenLabel = "Or paste Access Token (ya29....) directly"
+    override val workspaceSaveManualToken = "Save Token"
+    override val workspaceDisconnect = "Disconnect"
+
+    override val toolApprovalTitle = "Confirm Tool / Skill Action"
     override fun toolApprovalMessage(skillId: String) =
-        "Skill \"$skillId\" requests to run the following tool:"
+        "\"$skillId\" requests permission for the following action:"
     override val deny = "Deny"
     override val allowAndRun = "Allow & Run"
 
@@ -363,9 +416,11 @@ object EnglishStrings : AppStrings {
     override val skillsTitle = "Skills"
     override val addSkillMd = "＋ Add SKILL.md"
     override val skillsSubtitle =
-        "Enabled skills apply their system instructions and tool definitions to the current chat."
+        "Ask in chat to install skills dynamically, or install ready-made templates below with one tap."
     override val bundledBadge = "Bundled"
     override val customBadge = "Custom"
+    override val templatesSectionTitle = "Add from Templates (Google Calendar / Workspace)"
+    override val installTemplateButton = "Install & Enable"
     override val viewDetails = "Details"
     override val skillInstructionsLabel = "System instructions:"
     override val noInstructions = "(No instructions)"
@@ -385,7 +440,7 @@ tools:
     description: Run OpenRouter web search
     approval: AlwaysAllow
     kind:
-      type: open_router_server_web_search
+      type: openrouter_server_web_search
       engine: Auto
       max_results: 5
 ---
@@ -395,7 +450,7 @@ State the conclusion first in three lines, then list the source URLs.
     override val errMissingApiKey =
         "OpenRouter API key is not configured. Save it from \"Key\" in the top right."
     override val errInvalidApiKey =
-        "OpenRouter API key contains unsupported characters. Re-enter it using printable ASCII characters only."
+        "API key or token contains unsupported characters. Re-enter using printable ASCII characters only."
     override fun errModelNotFound(modelId: String) = "Model not found: $modelId"
     override fun errSkillNotFound(skillId: String) = "Skill not found: $skillId"
     override fun errConversationNotFound(conversationId: String) = "Conversation not found: $conversationId"
@@ -408,6 +463,8 @@ State the conclusion first in three lines, then list the source URLs.
     override fun errNetwork(reason: String) = "Network error: $reason"
     override fun errStorage(reason: String) = "Storage error: $reason"
     override fun errHostBridge(reason: String) = "Android bridge error: $reason"
+    override fun errAuthRequired(provider: String, detail: String) = "Auth required ($provider): $detail"
+    override fun errOAuth(reason: String) = "OAuth error: $reason"
     override val errUnknown = "An unknown error occurred"
     override val apiKeyInvalidCharsMessage =
         "API key contains unsupported characters. Use printable ASCII characters only."
