@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -47,7 +48,7 @@ fun MessageItem(message: MessageRecord, strings: AppStrings) {
                 MaterialTheme.colorScheme.surfaceVariant
             },
             shape = MaterialTheme.shapes.large,
-            modifier = Modifier.widthIn(max = 340.dp),
+            modifier = if (isUser) Modifier.widthIn(max = 320.dp) else Modifier.fillMaxWidth(0.95f),
         ) {
             Column(
                 modifier = Modifier
@@ -64,10 +65,16 @@ fun MessageItem(message: MessageRecord, strings: AppStrings) {
                     }
                 }
                 if (message.content.isNotBlank()) {
-                    Text(
-                        text = message.content,
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
+                    if (isUser) {
+                        SelectionContainer {
+                            Text(
+                                text = message.content,
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                        }
+                    } else {
+                        MarkdownText(markdown = message.content)
+                    }
                 }
                 if (message.citations.isNotEmpty()) {
                     CitationsBlock(citations = message.citations, strings = strings)
@@ -112,10 +119,14 @@ fun StreamingAssistantItem(
             toolCalls.forEach { tc ->
                 ToolCallCard(tc, strings)
             }
-            Text(
-                text = text.ifBlank { strings.generatingResponse },
-                style = MaterialTheme.typography.bodyMedium,
-            )
+            if (text.isNotBlank()) {
+                MarkdownText(markdown = text)
+            } else {
+                Text(
+                    text = strings.generatingResponse,
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            }
             if (citations.isNotEmpty()) {
                 CitationsBlock(citations = citations, strings = strings)
             }
