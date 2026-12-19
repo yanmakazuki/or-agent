@@ -107,6 +107,10 @@ class ChatViewModel(
         systemLanguageCode = languageCode
     }
 
+    fun setAppForeground(foreground: Boolean) {
+        engine.setAppForeground(foreground)
+    }
+
     private fun cancelActiveTurn() {
         turnGeneration.incrementAndGet()
         activeTurn?.cancel()

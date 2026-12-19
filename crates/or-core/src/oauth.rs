@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
@@ -10,7 +11,7 @@ use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
-use tokio::sync::Mutex as AsyncMutex;
+use tokio::sync::{Mutex as AsyncMutex, Notify};
 use tokio_util::sync::CancellationToken;
 use url::Url;
 
@@ -88,6 +89,8 @@ pub(crate) struct OAuthManager {
     token_endpoint: String,
     refresh_lock: AsyncMutex<()>,
     active_flow_cancel: StdMutex<Option<CancellationToken>>,
+    app_foreground: AtomicBool,
+    foreground_notify: Notify,
 }
 
 impl OAuthManager {
@@ -104,6 +107,8 @@ impl OAuthManager {
             token_endpoint: token_endpoint.unwrap_or_else(|| DEFAULT_GOOGLE_TOKEN_URL.to_owned()),
             refresh_lock: AsyncMutex::new(()),
             active_flow_cancel: StdMutex::new(None),
+            app_foreground: AtomicBool::new(true),
+            foreground_notify: Notify::new(),
         }
     }
 
@@ -112,6 +117,27 @@ impl OAuthManager {
             && let Some(token) = slot.take()
         {
             token.cancel();
+        }
+    }
+
+    /// Tracks whether the Android host app is in the foreground.
+    /// The authorization-code exchange is deferred until the app returns to foreground because
+    /// Android / OEM background policies (e.g. Samsung Freecess, Data Saver) can block outbound
+    /// network connections while the browser is in front during OAuth sign-in.
+    pub(crate) fn set_app_foreground(&self, foreground: bool) {
+        self.app_foreground.store(foreground, Ordering::SeqCst);
+        if foreground {
+            self.foreground_notify.notify_one();
+        }
+    }
+
+    async fn wait_until_app_foreground(&self) {
+        loop {
+            let notified = self.foreground_notify.notified();
+            if self.app_foreground.load(Ordering::SeqCst) {
+                return;
+            }
+            notified.await;
         }
     }
 
@@ -348,36 +374,25 @@ impl OAuthManager {
                 reason: "missing authorization code in callback".to_owned(),
             })?;
 
-        let exchange_res = self
-            .exchange_code(
-                client_cfg,
-                &code,
-                redirect_uri,
-                code_verifier,
-                requested_scopes,
-            )
-            .await;
+        // Respond to the browser immediately, then defer the token POST until the host app
+        // returns to the foreground where Android allows outbound network access reliably.
+        let _ = write_html_response(
+            &mut socket,
+            200,
+            "Google認証を受け取りました。OpenRouterアプリに戻るとトークンを取得して連携を完了します。",
+        )
+        .await;
 
-        match &exchange_res {
-            Ok(_) => {
-                let _ = write_html_response(
-                    &mut socket,
-                    200,
-                    "Google Workspace の認証が完了しました。このタブを閉じて OpenRouter アプリに戻ってください。",
-                )
-                .await;
-            }
-            Err(err) => {
-                let _ = write_html_response(
-                    &mut socket,
-                    500,
-                    &format!("トークン交換に失敗しました: {err}"),
-                )
-                .await;
-            }
-        }
+        self.wait_until_app_foreground().await;
 
-        exchange_res
+        self.exchange_code(
+            client_cfg,
+            &code,
+            redirect_uri,
+            code_verifier,
+            requested_scopes,
+        )
+        .await
     }
 
     async fn exchange_code(
@@ -482,7 +497,7 @@ impl OAuthManager {
             .send()
             .await
             .map_err(|e| CoreError::OAuth {
-                reason: format!("token request network error: {e}"),
+                reason: format!("token request network error: {}", format_reqwest_error(&e)),
             })?;
         let status = resp.status();
         let body = resp.text().await.unwrap_or_default();
@@ -590,6 +605,16 @@ fn ensure_required_scopes(granted: &[String], required: &[String]) -> CoreResult
             missing.join(", ")
         ),
     })
+}
+
+fn format_reqwest_error(err: &reqwest::Error) -> String {
+    let mut parts = vec![err.to_string()];
+    let mut source = std::error::Error::source(err);
+    while let Some(cause) = source {
+        parts.push(cause.to_string());
+        source = cause.source();
+    }
+    parts.join(": ")
 }
 
 fn generate_random_url_safe(byte_len: usize) -> CoreResult<String> {

@@ -229,6 +229,13 @@ impl OrEngine {
         }
     }
 
+    /// Notifies the OAuth manager whether the Android app is currently in the foreground.
+    /// The token exchange is deferred until the app returns to the foreground so OEM
+    /// background-network restrictions cannot break Google sign-in.
+    pub fn set_app_foreground(&self, foreground: bool) {
+        self.oauth.set_app_foreground(foreground);
+    }
+
     pub fn save_google_manual_token(
         &self,
         access_token: String,

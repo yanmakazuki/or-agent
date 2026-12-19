@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -582,6 +582,80 @@ fn google_oauth_missing_scope_is_rejected() {
         }
         other => panic!("expected AuthRequired, got {other:?}"),
     }
+}
+
+#[test]
+fn google_oauth_defers_token_exchange_until_app_is_foreground() {
+    let rt = Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+
+    let (token_url, token_hit) = rt.block_on(async {
+        let token_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let token_addr = token_listener.local_addr().unwrap();
+        let hit = Arc::new(AtomicBool::new(false));
+        let hit_clone = Arc::clone(&hit);
+        tokio::spawn(async move {
+            let (mut sock, _) = token_listener.accept().await.unwrap();
+            hit_clone.store(true, Ordering::SeqCst);
+            let _ = read_http_request_body(&mut sock).await;
+            let json_body = r#"{"access_token":"ya29.fg_token","refresh_token":"1//fg_refresh","expires_in":3600,"scope":"https://www.googleapis.com/auth/calendar"}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                json_body.len(),
+                json_body
+            );
+            sock.write_all(resp.as_bytes()).await.unwrap();
+        });
+        (format!("http://{token_addr}/token"), hit)
+    });
+
+    let engine = OrEngine::new_with_oauth_endpoints_for_test(
+        EngineConfig::in_memory(),
+        MemorySecretStore::with_openrouter_key(Some("sk-or-test")),
+        Some("https://accounts.google.com/o/oauth2/v2/auth".into()),
+        Some(token_url),
+    )
+    .unwrap();
+    engine
+        .save_google_oauth_client(GoogleOAuthClientConfig {
+            client_id: "12345-test.apps.googleusercontent.com".into(),
+            client_secret: None,
+        })
+        .unwrap();
+
+    let flow = engine
+        .start_google_oauth_flow(vec!["https://www.googleapis.com/auth/calendar".into()])
+        .unwrap();
+    let state = url::Url::parse(&flow.authorization_url)
+        .unwrap()
+        .query_pairs()
+        .find(|(k, _)| k == "state")
+        .unwrap()
+        .1
+        .into_owned();
+
+    // Browser opens and host app moves to background.
+    engine.set_app_foreground(false);
+    let callback = format!("{}?code=4/mock_code&state={state}", flow.redirect_uri);
+    rt.spawn(async move {
+        let _ = reqwest::get(&callback).await;
+    });
+
+    // Give the callback time to arrive; token exchange must still be deferred.
+    std::thread::sleep(Duration::from_millis(400));
+    assert!(
+        !token_hit.load(Ordering::SeqCst),
+        "token exchange must wait while app is in background"
+    );
+
+    // User returns to the app -> token exchange proceeds.
+    engine.set_app_foreground(true);
+    let status = engine.await_google_oauth_completion().unwrap();
+    assert!(status.is_connected);
+    assert!(token_hit.load(Ordering::SeqCst));
 }
 
 #[test]

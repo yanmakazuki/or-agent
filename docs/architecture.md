@@ -147,6 +147,7 @@ or-agent/
 6. **チャットからのスキル自己管理とGoogle Calendarの2経路対応**:
    - エージェントには組み込みメタツール（`skill_catalog`, `skill_install`, `skill_set_enabled`）を公開する。`skill_install` はYAML/JSON Schemaを事前検証した上で必ずユーザー確認（`ConfirmEachTime` + スキル要約プレビュー）を要求し、承認後は同一ターンの次ラウンドから新スキルのツールを動的に有効化する。
    - Google Calendar と Google Drive は、OAuth 2.0 (PKCE) で取得・自動更新したBearerトークンを `HttpEndpoint` に注入してREST APIを直接呼び出すテンプレート（`google-workspace-calendar`, `google-workspace-drive`）を提供する。
+   - ループバックOAuthの認可コード交換（`oauth2.googleapis.com/token` へのPOST）は、ブラウザが前面の間アプリがバックグラウンドになりAndroid/OEMのバックグラウンド通信制限（Samsung Freecess等）で失敗するのを避けるため、`MainActivity` の `onResume` / `onPause` から通知される前面状態（`OrEngine::set_app_foreground`）を待ってから実行する。
 
 ## Synthesis decision
 
