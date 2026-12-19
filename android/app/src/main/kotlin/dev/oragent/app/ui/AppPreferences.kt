@@ -1,28 +1,44 @@
 package dev.oragent.app.ui
 
 import android.content.Context
+import android.content.res.Configuration
+import android.content.res.Resources
 import java.util.Locale
 
 class AppPreferences(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
-    fun getLanguage(): AppLanguage =
-        enumValueOrDefault(prefs.getString(KEY_LANGUAGE, null), AppLanguage.SYSTEM)
+    fun getLanguage(): AppLanguage {
+        return when (prefs.getString(KEY_LANGUAGE, null)) {
+            AppLanguage.JAPANESE.name -> AppLanguage.JAPANESE
+            AppLanguage.ENGLISH.name -> AppLanguage.ENGLISH
+            // First launch (or legacy "SYSTEM"): pick an explicit language from the system locale.
+            else -> if (Locale.getDefault().language.startsWith("ja")) {
+                AppLanguage.JAPANESE
+            } else {
+                AppLanguage.ENGLISH
+            }
+        }
+    }
 
     fun setLanguage(language: AppLanguage) {
         prefs.edit().putString(KEY_LANGUAGE, language.name).apply()
     }
 
-    fun getThemeMode(): ThemeMode =
-        enumValueOrDefault(prefs.getString(KEY_THEME, null), ThemeMode.SYSTEM)
+    fun getThemeMode(): ThemeMode {
+        return when (prefs.getString(KEY_THEME, null)) {
+            ThemeMode.DARK.name -> ThemeMode.DARK
+            ThemeMode.LIGHT.name -> ThemeMode.LIGHT
+            // First launch (or legacy "SYSTEM"): pick an explicit theme from the system setting.
+            else -> {
+                val nightMode = Resources.getSystem().configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
+                if (nightMode == Configuration.UI_MODE_NIGHT_YES) ThemeMode.DARK else ThemeMode.LIGHT
+            }
+        }
+    }
 
     fun setThemeMode(mode: ThemeMode) {
         prefs.edit().putString(KEY_THEME, mode.name).apply()
-    }
-
-    private inline fun <reified T : Enum<T>> enumValueOrDefault(raw: String?, default: T): T {
-        if (raw == null) return default
-        return runCatching { enumValueOf<T>(raw) }.getOrDefault(default)
     }
 
     companion object {
@@ -32,11 +48,10 @@ class AppPreferences(context: Context) {
     }
 }
 
-fun resolveStrings(language: AppLanguage, systemLanguageCode: String = Locale.getDefault().language): AppStrings {
+fun resolveStrings(language: AppLanguage): AppStrings {
     return when (language) {
         AppLanguage.JAPANESE -> JapaneseStrings
         AppLanguage.ENGLISH -> EnglishStrings
-        AppLanguage.SYSTEM -> if (systemLanguageCode.startsWith("ja")) JapaneseStrings else EnglishStrings
     }
 }
 

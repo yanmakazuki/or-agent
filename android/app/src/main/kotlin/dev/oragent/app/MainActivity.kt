@@ -6,12 +6,9 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.ui.platform.LocalConfiguration
-import androidx.core.os.ConfigurationCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -22,7 +19,6 @@ import dev.oragent.app.ui.ChatViewModel
 import dev.oragent.app.ui.OpenRouterTheme
 import dev.oragent.app.ui.ThemeMode
 import dev.oragent.app.ui.resolveStrings
-import java.util.Locale
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -47,21 +43,8 @@ class MainActivity : ComponentActivity() {
                 onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
             }
 
-            val systemInDark = isSystemInDarkTheme()
-            val darkTheme = when (state.themeMode) {
-                ThemeMode.SYSTEM -> systemInDark
-                ThemeMode.LIGHT -> false
-                ThemeMode.DARK -> true
-            }
-
-            val configuration = LocalConfiguration.current
-            val systemLang = ConfigurationCompat.getLocales(configuration)[0]?.language
-                ?: Locale.getDefault().language
-            val strings = resolveStrings(state.language, systemLang)
-
-            LaunchedEffect(systemLang) {
-                vm.syncSystemLanguage(systemLang)
-            }
+            val darkTheme = state.themeMode == ThemeMode.DARK
+            val strings = resolveStrings(state.language)
 
             LaunchedEffect(darkTheme) {
                 enableEdgeToEdge(

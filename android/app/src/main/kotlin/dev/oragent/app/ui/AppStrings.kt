@@ -4,9 +4,9 @@ import uniffi.or_core.Skill
 import uniffi.or_core.SkillSummary
 import uniffi.or_core.SkillTemplateInfo
 
-enum class AppLanguage { SYSTEM, JAPANESE, ENGLISH }
+enum class AppLanguage { JAPANESE, ENGLISH }
 
-enum class ThemeMode { SYSTEM, LIGHT, DARK }
+enum class ThemeMode { LIGHT, DARK }
 
 interface AppStrings {
     val isEnglish: Boolean
@@ -17,17 +17,13 @@ interface AppStrings {
     val delete: String
     val history: String
     val noModelSelected: String
-    val keyConfigured: String
-    val keyNotSet: String
     fun apiKeyLabel(maskedHint: String?): String
     fun googleWorkspaceLabel(connected: Boolean): String
     val settings: String
     val language: String
     val theme: String
-    val languageSystem: String
     val languageJapanese: String
     val languageEnglish: String
-    val themeSystem: String
     val themeLight: String
     val themeDark: String
 
@@ -156,8 +152,6 @@ object JapaneseStrings : AppStrings {
     override val delete = "削除"
     override val history = "≡ 履歴"
     override val noModelSelected = "モデル未選択"
-    override val keyConfigured = "Key✓"
-    override val keyNotSet = "Key未設定"
     override fun apiKeyLabel(maskedHint: String?) =
         if (maskedHint != null) "APIキー設定 ($maskedHint)" else "OpenRouter APIキーを設定"
     override fun googleWorkspaceLabel(connected: Boolean) =
@@ -165,10 +159,8 @@ object JapaneseStrings : AppStrings {
     override val settings = "設定"
     override val language = "言語"
     override val theme = "テーマ"
-    override val languageSystem = "システム"
     override val languageJapanese = "日本語"
     override val languageEnglish = "English"
-    override val themeSystem = "システム"
     override val themeLight = "ライト"
     override val themeDark = "ダーク"
 
@@ -319,8 +311,6 @@ object EnglishStrings : AppStrings {
     override val delete = "Delete"
     override val history = "≡ History"
     override val noModelSelected = "No model selected"
-    override val keyConfigured = "Key✓"
-    override val keyNotSet = "No Key"
     override fun apiKeyLabel(maskedHint: String?) =
         if (maskedHint != null) "API key ($maskedHint)" else "Set OpenRouter API key"
     override fun googleWorkspaceLabel(connected: Boolean) =
@@ -328,10 +318,8 @@ object EnglishStrings : AppStrings {
     override val settings = "Settings"
     override val language = "Language"
     override val theme = "Theme"
-    override val languageSystem = "System"
     override val languageJapanese = "日本語"
     override val languageEnglish = "English"
-    override val themeSystem = "System"
     override val themeLight = "Light"
     override val themeDark = "Dark"
 

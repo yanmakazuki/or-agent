@@ -45,8 +45,8 @@ data class StreamingTurnState(
 )
 
 data class ChatUiState(
-    val language: AppLanguage = AppLanguage.SYSTEM,
-    val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    val language: AppLanguage = AppLanguage.JAPANESE,
+    val themeMode: ThemeMode = ThemeMode.LIGHT,
     val hasApiKey: Boolean = false,
     val googleOAuthStatus: GoogleOAuthStatus? = null,
     val isOAuthSigningIn: Boolean = false,
@@ -90,7 +90,6 @@ class ChatViewModel(
 
     private var activeTurn: ActiveTurn? = null
     private val turnGeneration = AtomicLong(0L)
-    private var systemLanguageCode: String = Locale.getDefault().language
 
     private val _uiState = MutableStateFlow(
         ChatUiState(
@@ -101,11 +100,7 @@ class ChatViewModel(
     )
     val uiState: StateFlow<ChatUiState> = _uiState.asStateFlow()
 
-    private fun strings(): AppStrings = resolveStrings(_uiState.value.language, systemLanguageCode)
-
-    fun syncSystemLanguage(languageCode: String) {
-        systemLanguageCode = languageCode
-    }
+    private fun strings(): AppStrings = resolveStrings(_uiState.value.language)
 
     fun setAppForeground(foreground: Boolean) {
         engine.setAppForeground(foreground)

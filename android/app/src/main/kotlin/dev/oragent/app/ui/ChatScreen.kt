@@ -128,11 +128,6 @@ fun ChatScreen(viewModel: ChatViewModel, strings: AppStrings) {
                             )
                         }
                     },
-                    actions = {
-                        TextButton(onClick = { showApiKeyDialog = true }) {
-                            Text(strings.keyConfigured.takeIf { state.hasApiKey } ?: strings.keyNotSet)
-                        }
-                    },
                 )
             },
             bottomBar = {

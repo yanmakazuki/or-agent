@@ -159,11 +159,6 @@ private fun DrawerSettingsSection(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             FilterChip(
-                selected = language == AppLanguage.SYSTEM,
-                onClick = { onSelectLanguage(AppLanguage.SYSTEM) },
-                label = { Text(strings.languageSystem, maxLines = 1, softWrap = false) },
-            )
-            FilterChip(
                 selected = language == AppLanguage.JAPANESE,
                 onClick = { onSelectLanguage(AppLanguage.JAPANESE) },
                 label = { Text(strings.languageJapanese, maxLines = 1, softWrap = false) },
@@ -186,11 +181,6 @@ private fun DrawerSettingsSection(
                 .horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            FilterChip(
-                selected = themeMode == ThemeMode.SYSTEM,
-                onClick = { onSelectTheme(ThemeMode.SYSTEM) },
-                label = { Text(strings.themeSystem, maxLines = 1, softWrap = false) },
-            )
             FilterChip(
                 selected = themeMode == ThemeMode.LIGHT,
                 onClick = { onSelectTheme(ThemeMode.LIGHT) },
