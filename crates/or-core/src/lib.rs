@@ -317,7 +317,9 @@ impl OrEngine {
         active_skill_ids: Vec<String>,
     ) -> CoreResult<ConversationDetail> {
         let model_id = model_id
-            .filter(|id| !id.trim().is_empty())
+            .map(|id| id.trim().to_owned())
+            .filter(|id| !id.is_empty())
+            .or_else(|| self.first_pinned_model_id())
             .unwrap_or_else(|| DEFAULT_MODEL_ID.to_owned());
         let summary = self.storage.create_conversation(
             &model_id,
@@ -325,6 +327,18 @@ impl OrEngine {
             WebSearchConfig::default(),
         )?;
         self.build_conversation_detail(summary)
+    }
+
+    fn first_pinned_model_id(&self) -> Option<String> {
+        self.storage
+            .query_models(&ModelFilter {
+                pinned_only: true,
+                ..ModelFilter::default()
+            })
+            .ok()?
+            .into_iter()
+            .next()
+            .map(|model| model.id)
     }
 
     pub fn delete_conversation(&self, conversation_id: String) -> CoreResult<()> {

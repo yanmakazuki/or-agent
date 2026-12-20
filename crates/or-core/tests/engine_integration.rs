@@ -107,7 +107,7 @@ impl TurnObserver for RecordingObserver {
 }
 
 #[test]
-fn create_conversation_defaults_to_default_model_id() {
+fn create_conversation_defaults_to_pinned_model() {
     let engine = OrEngine::new(
         EngineConfig::in_memory(),
         MemorySecretStore::with_openrouter_key(Some("sk-or-test")),
@@ -115,6 +115,7 @@ fn create_conversation_defaults_to_default_model_id() {
     )
     .expect("engine init");
 
+    // Fresh install: newest pinned starter model is DEFAULT_MODEL_ID.
     let conv = engine
         .create_conversation(None, vec![])
         .expect("create conversation");
@@ -124,6 +125,61 @@ fn create_conversation_defaults_to_default_model_id() {
         .create_conversation(Some("   ".into()), vec![])
         .expect("create conversation with blank model");
     assert_eq!(blank.model_id, DEFAULT_MODEL_ID);
+
+    // Pin a newer model from the catalog; default conversation should use that pinned model.
+    let rt = Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let addr = rt.block_on(async {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let _ = read_http_request_body(&mut socket).await;
+            let body = r#"{"data":[{"id":"vendor/newest-pinned","name":"Vendor Newest","description":"new","created":1893456000,"context_length":128000,"pricing":{"prompt":"0.000001","completion":"0.000002"},"supported_parameters":["tools"],"architecture":{"input_modalities":["text"]}},{"id":"vendor/unpinned","name":"Vendor Unpinned","created":1893542400,"context_length":128000,"pricing":{"prompt":"0.000001","completion":"0.000002"},"supported_parameters":[],"architecture":{"input_modalities":["text"]}}]}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            socket.write_all(resp.as_bytes()).await.unwrap();
+        });
+        addr
+    });
+    let mut cfg = EngineConfig::in_memory();
+    cfg.base_url = Some(format!("http://{addr}"));
+    let pinned_engine = OrEngine::new(
+        cfg,
+        MemorySecretStore::with_openrouter_key(Some("sk-or-test")),
+        None,
+    )
+    .unwrap();
+    pinned_engine.refresh_models().unwrap();
+    pinned_engine
+        .set_model_pinned("vendor/newest-pinned".into(), true)
+        .unwrap();
+
+    // Re-create fresh engine? Same engine is fine; a newer unpinned model must NOT win.
+    let chosen = pinned_engine
+        .create_conversation(None, vec![])
+        .expect("create conversation using newest pinned model");
+    assert_eq!(chosen.model_id, "vendor/newest-pinned");
+
+    // If every model is unpinned, fall back to DEFAULT_MODEL_ID.
+    for id in [
+        "vendor/newest-pinned",
+        DEFAULT_MODEL_ID,
+        "google/gemini-2.5-flash",
+        "openrouter/auto",
+    ] {
+        pinned_engine.set_model_pinned(id.into(), false).unwrap();
+    }
+    let fallback = pinned_engine
+        .create_conversation(None, vec![])
+        .expect("create conversation fallback");
+    assert_eq!(fallback.model_id, DEFAULT_MODEL_ID);
 }
 
 #[test]
