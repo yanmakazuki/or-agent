@@ -35,6 +35,19 @@ fn sql_placeholders(count: usize) -> String {
         .join(", ")
 }
 
+fn collect_json_rows<T, F>(rows: rusqlite::MappedRows<'_, F>) -> CoreResult<Vec<T>>
+where
+    T: serde::de::DeserializeOwned,
+    F: FnMut(&rusqlite::Row<'_>) -> rusqlite::Result<String>,
+{
+    let mut items = Vec::new();
+    for row in rows {
+        let json = row?;
+        items.push(serde_json::from_str(&json).map_err(storage_err)?);
+    }
+    Ok(items)
+}
+
 /// Internal SQLite persistence boundary owning model catalog cache, skills, and conversation history.
 /// OpenRouter API keys are intentionally excluded from SQLite and live in `SecretStore` (Android Keystore).
 pub(crate) struct Storage {
@@ -353,12 +366,7 @@ impl Storage {
         let mut stmt = conn.prepare("SELECT payload_json FROM skills ORDER BY id ASC")?;
         let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
 
-        let mut skills = Vec::new();
-        for row in rows {
-            let json = row?;
-            let skill: Skill = serde_json::from_str(&json).map_err(storage_err)?;
-            skills.push(skill);
-        }
+        let mut skills: Vec<Skill> = collect_json_rows(rows)?;
         skills.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(skills)
     }
@@ -616,14 +624,7 @@ impl Storage {
         )?;
 
         let rows = stmt.query_map(params![conversation_id], |r| r.get::<_, String>(0))?;
-
-        let mut messages = Vec::new();
-        for row in rows {
-            let json = row?;
-            let msg: MessageRecord = serde_json::from_str(&json).map_err(storage_err)?;
-            messages.push(msg);
-        }
-        Ok(messages)
+        collect_json_rows(rows)
     }
 
     pub(crate) fn append_message(

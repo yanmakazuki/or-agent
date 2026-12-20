@@ -18,7 +18,7 @@ use tokio::sync::{Mutex as AsyncMutex, Notify};
 use tokio_util::sync::CancellationToken;
 use url::Url;
 
-use crate::error::{CoreError, CoreResult};
+use crate::error::{CoreError, CoreResult, format_reqwest_error};
 use crate::security::{escape_html, read_bounded_bytes};
 use crate::{SecretStore, validate_ascii_token};
 
@@ -675,16 +675,6 @@ fn ensure_required_scopes(granted: &[String], required: &[String]) -> CoreResult
             missing.join(", ")
         ),
     })
-}
-
-fn format_reqwest_error(err: &reqwest::Error) -> String {
-    let mut parts = vec![err.to_string()];
-    let mut source = std::error::Error::source(err);
-    while let Some(cause) = source {
-        parts.push(cause.to_string());
-        source = cause.source();
-    }
-    parts.join(": ")
 }
 
 fn generate_random_url_safe(byte_len: usize) -> CoreResult<String> {

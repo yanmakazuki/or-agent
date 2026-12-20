@@ -34,6 +34,13 @@ import uniffi.or_core.WebSearchConfig
 import uniffi.or_core.WebSearchEngine
 import uniffi.or_core.WebSearchMode
 
+fun defaultWebSearchConfig(): WebSearchConfig = WebSearchConfig(
+    mode = WebSearchMode.DISABLED,
+    engine = WebSearchEngine.AUTO,
+    maxResults = 5u,
+    enableXSearch = false,
+)
+
 @Composable
 fun ComposerBar(
     prompt: String,
@@ -90,62 +97,27 @@ fun ComposerBar(
                                 showWebMenu = false
                             },
                         )
-                        DropdownMenuItem(
-                            text = { Text(strings.webSearchOpenRouterAuto) },
-                            onClick = {
-                                onUpdateWebSearch(
-                                    WebSearchConfig(
-                                        mode = WebSearchMode.OPEN_ROUTER_SERVER,
-                                        engine = WebSearchEngine.AUTO,
-                                        maxResults = 5u,
-                                        enableXSearch = webSearch.enableXSearch,
+                        listOf(
+                            WebSearchEngine.AUTO to strings.webSearchOpenRouterAuto,
+                            WebSearchEngine.EXA to strings.webSearchOpenRouterExa,
+                            WebSearchEngine.NATIVE to strings.webSearchOpenRouterNative,
+                            WebSearchEngine.PERPLEXITY to strings.webSearchOpenRouterPerplexity,
+                        ).forEach { (engine, label) ->
+                            DropdownMenuItem(
+                                text = { Text(label) },
+                                onClick = {
+                                    onUpdateWebSearch(
+                                        WebSearchConfig(
+                                            mode = WebSearchMode.OPEN_ROUTER_SERVER,
+                                            engine = engine,
+                                            maxResults = 5u,
+                                            enableXSearch = webSearch.enableXSearch,
+                                        )
                                     )
-                                )
-                                showWebMenu = false
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text(strings.webSearchOpenRouterExa) },
-                            onClick = {
-                                onUpdateWebSearch(
-                                    WebSearchConfig(
-                                        mode = WebSearchMode.OPEN_ROUTER_SERVER,
-                                        engine = WebSearchEngine.EXA,
-                                        maxResults = 5u,
-                                        enableXSearch = webSearch.enableXSearch,
-                                    )
-                                )
-                                showWebMenu = false
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text(strings.webSearchOpenRouterNative) },
-                            onClick = {
-                                onUpdateWebSearch(
-                                    WebSearchConfig(
-                                        mode = WebSearchMode.OPEN_ROUTER_SERVER,
-                                        engine = WebSearchEngine.NATIVE,
-                                        maxResults = 5u,
-                                        enableXSearch = webSearch.enableXSearch,
-                                    )
-                                )
-                                showWebMenu = false
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text(strings.webSearchOpenRouterPerplexity) },
-                            onClick = {
-                                onUpdateWebSearch(
-                                    WebSearchConfig(
-                                        mode = WebSearchMode.OPEN_ROUTER_SERVER,
-                                        engine = WebSearchEngine.PERPLEXITY,
-                                        maxResults = 5u,
-                                        enableXSearch = webSearch.enableXSearch,
-                                    )
-                                )
-                                showWebMenu = false
-                            },
-                        )
+                                    showWebMenu = false
+                                },
+                            )
+                        }
                         DropdownMenuItem(
                             text = { Text(strings.webSearchLocalDdg) },
                             onClick = {

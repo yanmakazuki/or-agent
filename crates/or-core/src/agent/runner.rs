@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 use crate::agent::executor::ToolDispatcher;
 use crate::agent::meta_tools::{
-    META_SKILL_ID, MetaTool, SKILL_MANAGER_SYSTEM_GUIDANCE, commit_skill_install,
+    META_SKILL_ID, MetaTool, BASE_AGENT_SYSTEM_GUIDANCE, commit_skill_install,
     commit_skill_toggle, execute_memory_delete, execute_memory_save, execute_skill_catalog,
     meta_tool_defs, prepare_skill_install, prepare_skill_toggle,
 };
@@ -93,7 +93,7 @@ pub(crate) async fn run_agent_turn(mut ctx: TurnContext) {
 
         let mut base_sections: Vec<&str> = Vec::new();
         if ctx.model.capabilities.supports_tools {
-            base_sections.push(SKILL_MANAGER_SYSTEM_GUIDANCE);
+            base_sections.push(BASE_AGENT_SYSTEM_GUIDANCE);
         }
         if let Some(section) = memory_section.as_deref() {
             base_sections.push(section);

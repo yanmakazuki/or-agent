@@ -9,7 +9,6 @@ pub(crate) mod storage;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use chrono::Utc;
 use tokio::runtime::{Builder, Runtime};
@@ -485,13 +484,7 @@ impl OrEngine {
             .base_url
             .clone()
             .unwrap_or_else(|| DEFAULT_OPENROUTER_BASE_URL.to_owned());
-        let http = reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(20))
-            .user_agent("Mozilla/5.0 (Linux; Android 15; or-agent/0.1)")
-            .build()
-            .map_err(|e| CoreError::Network {
-                reason: format!("failed to initialize HTTP client: {e}"),
-            })?;
+        let http = build_http_client(reqwest::redirect::Policy::default())?;
         let client = Arc::new(OpenRouterClient::new(
             http.clone(),
             base_url,
@@ -579,6 +572,21 @@ impl OrEngine {
             updated_at_unix_ms: summary.updated_at_unix_ms,
         })
     }
+}
+
+pub(crate) const HTTP_USER_AGENT: &str = "Mozilla/5.0 (Linux; Android 15; or-agent/0.1)";
+
+pub(crate) fn build_http_client(
+    redirect: reqwest::redirect::Policy,
+) -> CoreResult<reqwest::Client> {
+    reqwest::Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(20))
+        .user_agent(HTTP_USER_AGENT)
+        .redirect(redirect)
+        .build()
+        .map_err(|e| CoreError::Network {
+            reason: format!("failed to initialize HTTP client: {e}"),
+        })
 }
 
 pub(crate) fn validate_ascii_token(raw: &str) -> CoreResult<String> {

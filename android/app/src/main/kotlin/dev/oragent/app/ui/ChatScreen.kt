@@ -61,9 +61,14 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 import uniffi.or_core.CompatibilityIssue
 import uniffi.or_core.ToolApprovalRequest
-import uniffi.or_core.WebSearchConfig
-import uniffi.or_core.WebSearchEngine
-import uniffi.or_core.WebSearchMode
+
+private enum class ChatOverlay {
+    MODEL_PICKER,
+    SKILLS,
+    MEMORY,
+    API_KEY,
+    WORKSPACE_AUTH,
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -73,21 +78,13 @@ fun ChatScreen(viewModel: ChatViewModel, strings: AppStrings) {
     val scope = rememberCoroutineScope()
     val uriHandler = LocalUriHandler.current
 
-    var showModelSheet by remember { mutableStateOf(false) }
-    var showSkillSheet by remember { mutableStateOf(false) }
-    var showApiKeyDialog by remember { mutableStateOf(false) }
-    var showWorkspaceDialog by remember { mutableStateOf(false) }
-    var showMemorySheet by remember { mutableStateOf(false) }
+    var activeOverlay by remember { mutableStateOf<ChatOverlay?>(null) }
     var inputPrompt by rememberSaveable { mutableStateOf("") }
 
     LaunchedEffect(state.pendingSharedText) {
         val shared = state.pendingSharedText ?: return@LaunchedEffect
         inputPrompt = mergeIntoPrompt(inputPrompt, shared)
-        showModelSheet = false
-        showSkillSheet = false
-        showApiKeyDialog = false
-        showWorkspaceDialog = false
-        showMemorySheet = false
+        activeOverlay = null
         if (drawerState.isOpen) {
             drawerState.close()
         }
@@ -117,9 +114,9 @@ fun ChatScreen(viewModel: ChatViewModel, strings: AppStrings) {
                     onDeleteConversation = viewModel::deleteConversation,
                     onSelectLanguage = viewModel::setLanguage,
                     onSelectTheme = viewModel::setThemeMode,
-                    onOpenWorkspaceAuth = { showWorkspaceDialog = true },
-                    onOpenMemory = { showMemorySheet = true },
-                    onOpenApiKey = { showApiKeyDialog = true },
+                    onOpenWorkspaceAuth = { activeOverlay = ChatOverlay.WORKSPACE_AUTH },
+                    onOpenMemory = { activeOverlay = ChatOverlay.MEMORY },
+                    onOpenApiKey = { activeOverlay = ChatOverlay.API_KEY },
                     onCloseDrawer = { scope.launch { drawerState.close() } },
                 )
             }
@@ -146,7 +143,7 @@ fun ChatScreen(viewModel: ChatViewModel, strings: AppStrings) {
                             shape = MaterialTheme.shapes.medium,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { showModelSheet = true },
+                                .clickable { activeOverlay = ChatOverlay.MODEL_PICKER },
                         ) {
                             Row(
                                 modifier = Modifier
@@ -178,15 +175,10 @@ fun ChatScreen(viewModel: ChatViewModel, strings: AppStrings) {
                     onPromptChange = { inputPrompt = it },
                     isGenerating = state.isGenerating,
                     activeSkillCount = state.conversation?.activeSkillIds?.size ?: 0,
-                    webSearch = state.conversation?.webSearch ?: WebSearchConfig(
-                        mode = WebSearchMode.DISABLED,
-                        engine = WebSearchEngine.AUTO,
-                        maxResults = 5u,
-                        enableXSearch = false,
-                    ),
+                    webSearch = state.conversation?.webSearch ?: defaultWebSearchConfig(),
                     strings = strings,
                     onUpdateWebSearch = viewModel::updateWebSearch,
-                    onOpenSkills = { showSkillSheet = true },
+                    onOpenSkills = { activeOverlay = ChatOverlay.SKILLS },
                     onSend = {
                         val toSend = inputPrompt
                         inputPrompt = ""
@@ -206,7 +198,7 @@ fun ChatScreen(viewModel: ChatViewModel, strings: AppStrings) {
                         text = strings.missingApiKeyBanner,
                         isError = false,
                         actionLabel = strings.setupAction,
-                        onAction = { showApiKeyDialog = true },
+                        onAction = { activeOverlay = ChatOverlay.API_KEY },
                     )
                 }
 
@@ -215,7 +207,7 @@ fun ChatScreen(viewModel: ChatViewModel, strings: AppStrings) {
                         text = formatCompatibilityIssue(issue, strings),
                         isError = false,
                         actionLabel = strings.chooseModel,
-                        onAction = { showModelSheet = true },
+                        onAction = { activeOverlay = ChatOverlay.MODEL_PICKER },
                     )
                 }
 
@@ -232,8 +224,8 @@ fun ChatScreen(viewModel: ChatViewModel, strings: AppStrings) {
                 if (messages.isEmpty() && !state.isGenerating) {
                     EmptyChatPlaceholder(
                         strings = strings,
-                        onOpenModels = { showModelSheet = true },
-                        onOpenSkills = { showSkillSheet = true },
+                        onOpenModels = { activeOverlay = ChatOverlay.MODEL_PICKER },
+                        onOpenSkills = { activeOverlay = ChatOverlay.SKILLS },
                     )
                 } else {
                     LazyColumn(
@@ -266,8 +258,8 @@ fun ChatScreen(viewModel: ChatViewModel, strings: AppStrings) {
         }
     }
 
-    if (showModelSheet) {
-        ModelPickerSheet(
+    when (activeOverlay) {
+        ChatOverlay.MODEL_PICKER -> ModelPickerSheet(
             models = state.models,
             selectedModelId = state.conversation?.modelId,
             filter = state.modelFilter,
@@ -277,12 +269,9 @@ fun ChatScreen(viewModel: ChatViewModel, strings: AppStrings) {
             onRefreshModels = viewModel::refreshModelsFromOpenRouter,
             onTogglePinned = viewModel::toggleModelPinned,
             onSelectModel = viewModel::selectModel,
-            onDismiss = { showModelSheet = false },
+            onDismiss = { activeOverlay = null },
         )
-    }
-
-    if (showSkillSheet) {
-        SkillSheet(
+        ChatOverlay.SKILLS -> SkillSheet(
             skills = state.skills,
             templates = state.skillTemplates,
             activeSkillIds = state.conversation?.activeSkillIds.orEmpty(),
@@ -292,36 +281,27 @@ fun ChatScreen(viewModel: ChatViewModel, strings: AppStrings) {
             onInspectSkill = viewModel::inspectSkill,
             onImportSkill = viewModel::importSkillMarkdown,
             onDeleteSkill = viewModel::deleteSkill,
-            onDismiss = { showSkillSheet = false },
+            onDismiss = { activeOverlay = null },
         )
-    }
-
-    if (showMemorySheet) {
-        MemorySheet(
+        ChatOverlay.MEMORY -> MemorySheet(
             memories = state.memories,
             strings = strings,
             onSaveMemory = viewModel::saveMemory,
             onDeleteMemory = viewModel::deleteMemory,
             onClearMemories = viewModel::clearMemories,
-            onDismiss = { showMemorySheet = false },
+            onDismiss = { activeOverlay = null },
         )
-    }
-
-    if (showApiKeyDialog) {
-        ApiKeyDialog(
+        ChatOverlay.API_KEY -> ApiKeyDialog(
             strings = strings,
             maskedHint = viewModel.getMaskedApiKeyHint(),
             onSave = { key ->
                 if (viewModel.saveApiKey(key)) {
-                    showApiKeyDialog = false
+                    activeOverlay = null
                 }
             },
-            onDismiss = { showApiKeyDialog = false },
+            onDismiss = { activeOverlay = null },
         )
-    }
-
-    if (showWorkspaceDialog) {
-        WorkspaceAuthDialog(
+        ChatOverlay.WORKSPACE_AUTH -> WorkspaceAuthDialog(
             status = state.googleOAuthStatus,
             isSigningIn = state.isOAuthSigningIn,
             strings = strings,
@@ -338,9 +318,10 @@ fun ChatScreen(viewModel: ChatViewModel, strings: AppStrings) {
                 if (state.isOAuthSigningIn) {
                     viewModel.cancelGoogleOAuth()
                 }
-                showWorkspaceDialog = false
+                activeOverlay = null
             },
         )
+        null -> Unit
     }
 
     state.streaming?.pendingApproval?.let { approval ->

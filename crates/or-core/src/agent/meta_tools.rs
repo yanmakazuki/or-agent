@@ -35,7 +35,7 @@ impl MetaTool {
 }
 
 /// Base system guidance for skill self-management and cross-chat global memory.
-pub(crate) const SKILL_MANAGER_SYSTEM_GUIDANCE: &str = "\
+pub(crate) const BASE_AGENT_SYSTEM_GUIDANCE: &str = "\
 ## Skills
 You can manage skills for this app when the user asks to install, create, or enable a skill (such as Google Calendar or Google Drive):
 - Call `skill_catalog` first to inspect installed skills, ready-made templates (`google-workspace-calendar` and `google-workspace-drive` use Google OAuth REST APIs), and Google OAuth connection status.
@@ -79,7 +79,7 @@ pub(crate) fn meta_tool_defs() -> Vec<(MetaTool, FunctionToolDef)> {
                         },
                         "skill_markdown": {
                             "type": "string",
-                            "description": "Full SKILL.md text starting with `---` YAML frontmatter (`id`, `name`, `description`, `tools`) followed by `---` and Markdown instructions. Tool `kind` uses tagged snake_case: `{\"type\":\"http_endpoint\",\"config\":{\"method\":\"Get\",\"url_template\":\"https://...\",\"auth\":{\"type\":\"google_oauth\",\"scopes\":[...]}}}`, `{\"type\":\"builtin\",\"builtin\":\"WebFetch\"}`, or `{\"type\":\"builtin\",\"builtin\":\"WebSearch\"}`."
+                            "description": "Full SKILL.md text starting with `---` YAML frontmatter (`id`, `name`, `description`, `tools`) followed by `---` and Markdown instructions. Tool `kind` uses tagged snake_case: `{\"type\":\"http_endpoint\",\"config\":{\"method\":\"Get\",\"url_template\":\"https://...\",\"auth\":{\"type\":\"google_oauth\",\"scopes\":[...]}}}` (HTTPS required for auth; `google_oauth` is restricted to `*.googleapis.com` hosts), `{\"type\":\"builtin\",\"builtin\":\"WebFetch\"}`, `{\"type\":\"builtin\",\"builtin\":\"WebSearch\"}`, or `{\"type\":\"builtin\",\"builtin\":\"CurrentTime\"}`."
                         },
                         "enable": {
                             "type": "boolean",

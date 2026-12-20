@@ -146,7 +146,7 @@ class ChatViewModel(
                 val detail = if (existingConvs.isNotEmpty()) {
                     engine.getConversation(existingConvs.first().id)
                 } else {
-                    val defaultModel = models.firstOrNull()?.id ?: "anthropic/claude-sonnet-4.5"
+                    val defaultModel = models.firstOrNull()?.id ?: DEFAULT_MODEL_ID
                     engine.createConversation(defaultModel, emptyList())
                 }
                 val finalConvs = engine.listConversations()
@@ -370,7 +370,7 @@ class ChatViewModel(
     fun createNewConversation() {
         cancelActiveTurn()
         _uiState.update { it.copy(streaming = null) }
-        val currentModel = _uiState.value.conversation?.modelId ?: "anthropic/claude-sonnet-4.5"
+        val currentModel = _uiState.value.conversation?.modelId ?: DEFAULT_MODEL_ID
         val currentSkills = _uiState.value.conversation?.activeSkillIds.orEmpty()
         launchCore(
             block = {
@@ -419,7 +419,7 @@ class ChatViewModel(
                 val nextDetail = if (remaining.isNotEmpty()) {
                     engine.getConversation(remaining.first().id)
                 } else {
-                    engine.createConversation("anthropic/claude-sonnet-4.5", emptyList())
+                    engine.createConversation(DEFAULT_MODEL_ID, emptyList())
                 }
                 val finalConvs = engine.listConversations()
                 nextDetail to finalConvs
@@ -754,6 +754,8 @@ class ChatViewModel(
     }
 
     companion object {
+        private const val DEFAULT_MODEL_ID = "anthropic/claude-sonnet-4.5"
+
         fun factory(context: Context): ViewModelProvider.Factory =
             object : ViewModelProvider.Factory {
                 @Suppress("UNCHECKED_CAST")

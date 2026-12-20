@@ -6,10 +6,11 @@ use reqwest::Client;
 use serde_json::{Value, json};
 use url::Url;
 
+use crate::build_http_client;
 use crate::domain::tool::{
     BuiltinTool, HttpAuth, HttpMethod, HttpToolConfig, ToolKind, ToolSpec,
 };
-use crate::error::{CoreError, CoreResult};
+use crate::error::{CoreError, CoreResult, format_reqwest_error};
 use crate::oauth::OAuthManager;
 use crate::security::{
     parse_url_template_dummy, read_bounded_bytes, validate_http_tool_config,
@@ -20,7 +21,6 @@ const MAX_FETCH_BYTES: usize = 256 * 1024;
 const MAX_FETCH_CHARS: usize = 16_000;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 const MAX_REDIRECT_HOPS: usize = 5;
-const TOOL_USER_AGENT: &str = "Mozilla/5.0 (Linux; Android 15; or-agent/0.1)";
 
 /// Routes a model-requested tool call to its backing implementation (`Builtin` or `HttpEndpoint`).
 pub(crate) struct ToolDispatcher {
@@ -35,36 +35,22 @@ impl ToolDispatcher {
         oauth: Arc<OAuthManager>,
         allow_local_http_for_test: bool,
     ) -> CoreResult<Self> {
-        let no_redirect_http = Client::builder()
-            .connect_timeout(Duration::from_secs(20))
-            .user_agent(TOOL_USER_AGENT)
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .map_err(|e| CoreError::Network {
-                reason: format!("failed to initialize authenticated HTTP client: {e}"),
-            })?;
+        let no_redirect_http = build_http_client(reqwest::redirect::Policy::none())?;
 
-        let safe_redirect_http = Client::builder()
-            .connect_timeout(Duration::from_secs(20))
-            .user_agent(TOOL_USER_AGENT)
-            .redirect(reqwest::redirect::Policy::custom(move |attempt| {
-                if attempt.previous().len() >= MAX_REDIRECT_HOPS {
-                    return attempt.error("too many redirects");
-                }
-                match validate_outbound_url_static(
-                    attempt.url(),
-                    false,
-                    false,
-                    allow_local_http_for_test,
-                ) {
-                    Ok(()) => attempt.follow(),
-                    Err(_) => attempt.error("redirect target is not allowed"),
-                }
-            }))
-            .build()
-            .map_err(|e| CoreError::Network {
-                reason: format!("failed to initialize redirect-safe HTTP client: {e}"),
-            })?;
+        let safe_redirect_http = build_http_client(reqwest::redirect::Policy::custom(move |attempt| {
+            if attempt.previous().len() >= MAX_REDIRECT_HOPS {
+                return attempt.error("too many redirects");
+            }
+            match validate_outbound_url_static(
+                attempt.url(),
+                false,
+                false,
+                allow_local_http_for_test,
+            ) {
+                Ok(()) => attempt.follow(),
+                Err(_) => attempt.error("redirect target is not allowed"),
+            }
+        }))?;
 
         Ok(Self {
             no_redirect_http,
@@ -131,7 +117,7 @@ impl ToolDispatcher {
             .send()
             .await
             .map_err(|e| CoreError::Network {
-                reason: e.to_string(),
+                reason: format_reqwest_error(&e),
             })?;
         let status = resp.status();
         let content_type = resp
@@ -185,7 +171,7 @@ impl ToolDispatcher {
             .send()
             .await
             .map_err(|e| CoreError::Network {
-                reason: e.to_string(),
+                reason: format_reqwest_error(&e),
             })?;
         let body_bytes = read_bounded_bytes(resp, MAX_FETCH_BYTES).await?;
         let html = String::from_utf8_lossy(&body_bytes);
@@ -319,7 +305,7 @@ impl ToolDispatcher {
         }
 
         let resp = req.send().await.map_err(|e| CoreError::Network {
-            reason: e.to_string(),
+            reason: format_reqwest_error(&e),
         })?;
         let status = resp.status().as_u16();
         let body_bytes = read_bounded_bytes(resp, MAX_FETCH_BYTES).await?;
@@ -354,7 +340,7 @@ pub(crate) fn html_to_readable_text(html: &str) -> String {
 }
 
 fn strip_tag_blocks(input: &str, tag_name: &str) -> String {
-    let lower = input.to_lowercase();
+    let lower = input.to_ascii_lowercase();
     let open_pat = format!("<{tag_name}");
     let close_pat = format!("</{tag_name}>");
 
@@ -503,5 +489,14 @@ mod tests {
         let html = "<html><head><style>body{color:red}</style><script>alert(1)</script></head><body><h1>Hello</h1><p>World &amp; Rust</p></body></html>";
         let text = html_to_readable_text(html);
         assert_eq!(text, "Hello World & Rust");
+    }
+
+    #[test]
+    fn strip_tag_blocks_handles_unicode_case_changing_byte_lengths() {
+        let html =
+            "<html><body>İstanbul <SCRIPT>bad()</SCRIPT> Kelvin</body></html>";
+        let text = html_to_readable_text(html);
+        assert_eq!(text, "İstanbul Kelvin");
+        assert!(!text.contains("bad()"));
     }
 }

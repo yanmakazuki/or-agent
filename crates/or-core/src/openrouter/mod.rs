@@ -9,7 +9,7 @@ use tokio_util::sync::CancellationToken;
 use crate::domain::conversation::{MessageRecord, MessageRole, TurnUsage, UrlCitation};
 use crate::domain::model::{ModelCapabilities, ModelSpec, TokenPricing};
 use crate::domain::tool::WebSearchEngine;
-use crate::error::{CoreError, CoreResult};
+use crate::error::{CoreError, CoreResult, format_reqwest_error};
 
 /// Internal OpenRouter HTTP + SSE client.
 /// Wire DTOs (`/api/v1/models` and `/api/v1/chat/completions` SSE chunks) never cross this module.
@@ -569,16 +569,6 @@ fn parse_wire_usage(v: &Value) -> Option<TurnUsage> {
         web_search_requests,
         total_cost_usd,
     })
-}
-
-fn format_reqwest_error(err: &reqwest::Error) -> String {
-    let mut parts = vec![err.to_string()];
-    let mut source = std::error::Error::source(err);
-    while let Some(cause) = source {
-        parts.push(cause.to_string());
-        source = cause.source();
-    }
-    parts.join(": ")
 }
 
 fn extract_api_error_detail(body: &str) -> String {
