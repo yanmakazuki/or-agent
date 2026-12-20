@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import dev.oragent.app.bridge.AndroidLocationProvider
 import dev.oragent.app.bridge.KeystoreSecretStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -21,6 +22,7 @@ import uniffi.or_core.ConversationSummary
 import uniffi.or_core.EngineConfig
 import uniffi.or_core.GoogleOAuthClientConfig
 import uniffi.or_core.GoogleOAuthStatus
+import uniffi.or_core.LocationProvider
 import uniffi.or_core.MemoryItem
 import uniffi.or_core.ModelFilter
 import uniffi.or_core.ModelSpec
@@ -77,6 +79,7 @@ class ChatViewModel(
     appContext: Context,
     private val prefs: AppPreferences = AppPreferences(appContext),
     private val secretStore: KeystoreSecretStore = KeystoreSecretStore(appContext),
+    private val locationProvider: LocationProvider = AndroidLocationProvider(appContext),
 ) : ViewModel() {
 
     private val engine: OrEngine = OrEngine(
@@ -89,6 +92,7 @@ class ChatViewModel(
             toolFallbackPolicy = ToolFallbackPolicy.PROMPT_ONLY_WITH_WARNING,
         ),
         secretStore = secretStore,
+        locationProvider = locationProvider,
     )
 
     private var activeTurn: ActiveTurn? = null

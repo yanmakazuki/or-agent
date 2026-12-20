@@ -2,6 +2,24 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::error::CoreError;
+
+/// Device location snapshot returned by a platform `LocationProvider`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
+pub struct DeviceLocation {
+    pub latitude: f64,
+    pub longitude: f64,
+    pub accuracy_meters: Option<f32>,
+    pub address: Option<String>,
+    pub captured_at_unix_ms: i64,
+}
+
+/// Foreign trait implemented by the Android host to supply the device's current location.
+#[uniffi::export(with_foreign)]
+pub trait LocationProvider: Send + Sync {
+    fn get_current_location(&self, high_accuracy: bool) -> Result<DeviceLocation, CoreError>;
+}
+
 /// Per-conversation Web Search configuration controllable from the chat composer bar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 pub struct WebSearchConfig {
@@ -156,6 +174,8 @@ pub enum BuiltinTool {
     WebFetch,
     /// Return current ISO-8601 timestamp and timezone offset.
     CurrentTime,
+    /// Read the device's current location (latitude, longitude, accuracy, and area name).
+    CurrentLocation,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]

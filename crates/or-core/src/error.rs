@@ -51,6 +51,9 @@ pub enum CoreError {
 
     #[error("OAuth failure: {reason}")]
     OAuth { reason: String },
+
+    #[error("Location unavailable: {reason}")]
+    Location { reason: String },
 }
 
 pub type CoreResult<T> = Result<T, CoreError>;

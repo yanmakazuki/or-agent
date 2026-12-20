@@ -4,7 +4,7 @@ use crate::domain::skill::{
     BUNDLED_SKILL_IDS, Skill, SkillSource, installable_skill_templates,
     parse_skill_markdown_with_options,
 };
-use crate::domain::tool::ToolKind;
+use crate::domain::tool::{BuiltinTool, ToolKind};
 use crate::error::{CoreError, CoreResult};
 use crate::oauth::OAuthManager;
 use crate::openrouter::FunctionToolDef;
@@ -377,10 +377,15 @@ pub(crate) fn prepare_skill_toggle(
             skill_id: skill_id.to_owned(),
         })?;
 
-    let has_external_tools = skill
-        .tools
-        .iter()
-        .any(|t| matches!(t.kind, ToolKind::HttpEndpoint { .. }));
+    let has_external_tools = skill.tools.iter().any(|t| {
+        matches!(
+            t.kind,
+            ToolKind::HttpEndpoint { .. }
+                | ToolKind::Builtin {
+                    builtin: BuiltinTool::CurrentLocation
+                }
+        )
+    });
 
     Ok(PreparedSkillToggle {
         skill,
@@ -413,4 +418,34 @@ pub(crate) fn commit_skill_toggle(
     })
     .to_string();
     Ok((payload, updated.active_skill_ids))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::skill::parse_skill_markdown;
+
+    #[test]
+    fn enabling_location_skill_requires_approval() {
+        let storage = Storage::open(":memory:").unwrap();
+        let raw = include_str!("../../../../skills/android-location/SKILL.md");
+        let skill = parse_skill_markdown(raw, SkillSource::Bundled).unwrap();
+        storage.upsert_skill(&skill).unwrap();
+
+        let enabled = prepare_skill_toggle(
+            &storage,
+            r#"{"skill_id":"android-location","enabled":true}"#,
+        )
+        .unwrap();
+        assert!(enabled.enabled);
+        assert!(enabled.requires_approval);
+
+        let disabled = prepare_skill_toggle(
+            &storage,
+            r#"{"skill_id":"android-location","enabled":false}"#,
+        )
+        .unwrap();
+        assert!(!disabled.enabled);
+        assert!(!disabled.requires_approval);
+    }
 }

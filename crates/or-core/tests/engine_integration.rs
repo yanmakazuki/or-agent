@@ -9,8 +9,8 @@ use or_core::domain::conversation::{
 use or_core::domain::model::{CompatibilityIssue, ToolFallbackPolicy};
 use or_core::domain::skill::{SkillSource, parse_skill_markdown, parse_skill_markdown_for_test};
 use or_core::domain::tool::{
-    ApprovalDecision, ApprovalPolicy, BuiltinTool, ToolApprovalRequest, ToolKind, ToolSpec,
-    WebSearchConfig, WebSearchEngine, WebSearchMode,
+    ApprovalDecision, ApprovalPolicy, BuiltinTool, DeviceLocation, LocationProvider,
+    ToolApprovalRequest, ToolKind, ToolSpec, WebSearchConfig, WebSearchEngine, WebSearchMode,
 };
 use or_core::error::CoreError;
 use or_core::oauth::GoogleOAuthClientConfig;
@@ -111,6 +111,7 @@ fn invalid_api_key_is_rejected_at_boundary() {
     let engine = OrEngine::new(
         EngineConfig::in_memory(),
         MemorySecretStore::with_openrouter_key(Some("sk-or-v1-日本語")),
+        None,
     )
     .expect("engine init");
 
@@ -133,14 +134,45 @@ fn bundled_skills_and_templates_parse_cleanly() {
     let engine = OrEngine::new(
         EngineConfig::in_memory(),
         MemorySecretStore::with_openrouter_key(Some("sk-or-test")),
+        None,
     )
     .expect("engine init");
 
     let skills = engine.list_skills().expect("list skills");
-    assert_eq!(skills.len(), 1);
-    assert_eq!(skills[0].id, "web-research");
-    assert_eq!(skills[0].name_en.as_deref(), Some("Web Research"));
-    assert!(skills[0].description_en.is_some());
+    assert_eq!(skills.len(), 2);
+    let ids: Vec<&str> = skills.iter().map(|s| s.id.as_str()).collect();
+    assert!(ids.contains(&"web-research"));
+    assert!(ids.contains(&"android-location"));
+
+    let web = skills
+        .iter()
+        .find(|s| s.id == "web-research")
+        .expect("web-research bundled");
+    assert_eq!(web.name_en.as_deref(), Some("Web Research"));
+    assert!(web.description_en.is_some());
+
+    let location = skills
+        .iter()
+        .find(|s| s.id == "android-location")
+        .expect("android-location bundled");
+    assert_eq!(location.name_en.as_deref(), Some("Device Location (Android)"));
+    assert!(location.description_en.is_some());
+    assert_eq!(location.tool_names, vec!["current_location".to_owned()]);
+
+    let location_skill = engine
+        .get_skill("android-location".into())
+        .expect("android-location full skill");
+    assert_eq!(location_skill.tools.len(), 1);
+    assert_eq!(
+        location_skill.tools[0].approval,
+        ApprovalPolicy::ConfirmEachTime
+    );
+    assert!(matches!(
+        location_skill.tools[0].kind,
+        ToolKind::Builtin {
+            builtin: BuiltinTool::CurrentLocation
+        }
+    ));
     assert!(
         !skills
             .iter()
@@ -211,6 +243,7 @@ fn removed_preset_skills_are_purged_on_startup() {
     let engine1 = OrEngine::new(
         cfg,
         MemorySecretStore::with_openrouter_key(Some("sk-or-test")),
+        None,
     )
     .unwrap();
     let legacy_skill = "---\nid: google-calendar-android\nname: Legacy Calendar\ndescription: legacy\n---\nLegacy body";
@@ -230,6 +263,7 @@ fn removed_preset_skills_are_purged_on_startup() {
     let engine2 = OrEngine::new(
         cfg2,
         MemorySecretStore::with_openrouter_key(Some("sk-or-test")),
+        None,
     )
     .unwrap();
 
@@ -249,6 +283,7 @@ fn reject_turn_policy_is_validated_synchronously() {
     let engine = OrEngine::new(
         cfg,
         MemorySecretStore::with_openrouter_key(Some("sk-or-test")),
+        None,
     )
     .unwrap();
     let conv = engine
@@ -570,6 +605,7 @@ fn google_oauth_missing_scope_is_rejected() {
     let engine = OrEngine::new(
         EngineConfig::in_memory(),
         MemorySecretStore::with_openrouter_key(Some("sk-or-test")),
+        None,
     )
     .unwrap();
     engine
@@ -724,6 +760,7 @@ fn sse_trailing_line_without_newline_is_flushed() {
     let engine = OrEngine::new(
         cfg,
         MemorySecretStore::with_openrouter_key(Some("sk-or-test")),
+        None,
     )
     .unwrap();
     let conv = engine
@@ -794,6 +831,7 @@ fn multi_round_text_accumulates_and_matches_persisted_message() {
     let engine = OrEngine::new(
         cfg,
         MemorySecretStore::with_openrouter_key(Some("sk-or-test")),
+        None,
     )
     .unwrap();
     let conv = engine
@@ -849,6 +887,7 @@ fn user_message_is_persisted_synchronously_after_start_turn() {
     let engine = OrEngine::new(
         cfg,
         MemorySecretStore::with_openrouter_key(Some("sk-or-test")),
+        None,
     )
     .unwrap();
     let conv = engine
@@ -1014,6 +1053,7 @@ fn web_fetch_blocks_local_and_metadata_addresses_in_production_mode() {
     let engine = OrEngine::new(
         EngineConfig::in_memory(),
         MemorySecretStore::with_openrouter_key(Some("sk-or-test")),
+        None,
     )
     .unwrap();
     let tool = ToolSpec {
@@ -1091,6 +1131,7 @@ fn chat_skill_install_cannot_overwrite_bundled_skill() {
     let engine = OrEngine::new(
         cfg,
         MemorySecretStore::with_openrouter_key(Some("sk-or-test")),
+        None,
     )
     .unwrap();
     let conv = engine
@@ -1250,6 +1291,7 @@ fn openrouter_web_search_includes_x_search_only_when_enabled() {
     let engine = OrEngine::new(
         cfg,
         MemorySecretStore::with_openrouter_key(Some("sk-or-test")),
+        None,
     )
     .unwrap();
     let conv = engine
@@ -1373,6 +1415,7 @@ fn memory_saved_in_one_conversation_is_injected_into_new_conversation_system_pro
         let engine = OrEngine::new(
             cfg,
             MemorySecretStore::with_openrouter_key(Some("sk-or-test")),
+            None,
         )
         .unwrap();
 
@@ -1425,6 +1468,7 @@ fn memory_saved_in_one_conversation_is_injected_into_new_conversation_system_pro
     let engine = OrEngine::new(
         cfg,
         MemorySecretStore::with_openrouter_key(Some("sk-or-test")),
+        None,
     )
     .unwrap();
 
@@ -1480,6 +1524,195 @@ fn memory_saved_in_one_conversation_is_injected_into_new_conversation_system_pro
         request_b["messages"][1]["content"].as_str().unwrap(),
         "What should I cook tonight?"
     );
+}
+
+struct MockLocationProvider {
+    calls: AtomicUsize,
+    high_accuracy: AtomicBool,
+}
+
+impl LocationProvider for MockLocationProvider {
+    fn get_current_location(&self, high_accuracy: bool) -> Result<DeviceLocation, CoreError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        self.high_accuracy.store(high_accuracy, Ordering::SeqCst);
+        Ok(DeviceLocation {
+            latitude: 35.5765,
+            longitude: 139.6596,
+            accuracy_meters: Some(12.5),
+            address: Some("神奈川県川崎市中原区".to_owned()),
+            captured_at_unix_ms: 1_767_225_600_000,
+        })
+    }
+}
+
+#[test]
+fn android_location_skill_prompts_for_approval_and_returns_coordinates() {
+    let rt = Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+
+    let (addr, captured) = rt.block_on(async {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let captured: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let captured_clone = Arc::clone(&captured);
+        tokio::spawn(async move {
+            for round in 0..2 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let body = read_http_request_body(&mut socket).await;
+                captured_clone.lock().unwrap().push(body);
+
+                let delta = if round == 0 {
+                    serde_json::json!({
+                        "tool_calls": [{
+                            "index": 0,
+                            "id": "call_loc",
+                            "function": {
+                                "name": "current_location",
+                                "arguments": serde_json::json!({
+                                    "high_accuracy": false
+                                }).to_string()
+                            }
+                        }]
+                    })
+                } else {
+                    serde_json::json!({ "content": "現在地は神奈川県川崎市中原区です。" })
+                };
+                let chunk = serde_json::json!({ "choices": [{ "delta": delta }] });
+                let sse_body = format!("data: {chunk}\n\ndata: [DONE]\n\n");
+                let http_resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    sse_body.len(),
+                    sse_body
+                );
+                socket.write_all(http_resp.as_bytes()).await.unwrap();
+            }
+        });
+        (addr, captured)
+    });
+
+    let provider = Arc::new(MockLocationProvider {
+        calls: AtomicUsize::new(0),
+        high_accuracy: AtomicBool::new(true),
+    });
+    let provider_dyn: Arc<dyn LocationProvider> = provider.clone();
+
+    let mut cfg = EngineConfig::in_memory();
+    cfg.base_url = Some(format!("http://{addr}"));
+    let engine = OrEngine::new(
+        cfg,
+        MemorySecretStore::with_openrouter_key(Some("sk-or-test")),
+        Some(provider_dyn),
+    )
+    .unwrap();
+    let conv = engine
+        .create_conversation("anthropic/claude-sonnet-4.5".into(), vec![])
+        .unwrap();
+    engine
+        .set_skill_enabled(conv.id.clone(), "android-location".into(), true)
+        .unwrap();
+
+    struct ApprovalObserver {
+        approval_tx: std::sync::mpsc::Sender<ToolApprovalRequest>,
+        done: Mutex<Option<std::sync::mpsc::Sender<()>>>,
+    }
+    impl TurnObserver for ApprovalObserver {
+        fn on_event(&self, event: TurnEvent) {
+            if let TurnEvent::ToolApprovalNeeded { request } = &event {
+                let _ = self.approval_tx.send(request.clone());
+            }
+            let is_terminal = matches!(
+                event,
+                TurnEvent::TurnCompleted { .. }
+                    | TurnEvent::TurnFailed { .. }
+                    | TurnEvent::TurnCancelled
+            );
+            if is_terminal && let Some(tx) = self.done.lock().unwrap().take() {
+                let _ = tx.send(());
+            }
+        }
+    }
+
+    let (approval_tx, approval_rx) = std::sync::mpsc::channel::<ToolApprovalRequest>();
+    let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+    let observer = Arc::new(ApprovalObserver {
+        approval_tx,
+        done: Mutex::new(Some(done_tx)),
+    });
+
+    let active_turn = engine
+        .start_turn(
+            conv.id.clone(),
+            "今の場所の天気を教えて".into(),
+            observer,
+        )
+        .unwrap();
+
+    let req = approval_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("should prompt user to approve current_location");
+    assert_eq!(req.tool_name, "current_location");
+    assert_eq!(req.skill_id, "android-location");
+    assert!(req.arguments_json.contains("\"high_accuracy\":false"));
+    assert!(active_turn.resolve_approval(req.call_id, ApprovalDecision::AllowOnce));
+
+    done_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("turn should complete");
+
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
+    assert!(!provider.high_accuracy.load(Ordering::SeqCst));
+
+    let bodies = captured.lock().unwrap();
+    assert_eq!(bodies.len(), 2);
+    assert!(bodies[0].contains("\"name\":\"current_location\""));
+    assert!(bodies[0].contains("現在地"));
+    assert!(bodies[1].contains("35.5765"));
+    assert!(bodies[1].contains("139.6596"));
+    assert!(bodies[1].contains("神奈川県川崎市中原区"));
+    assert!(bodies[1].contains("12.5"));
+    assert!(bodies[1].contains("1767225600000"));
+
+    let detail = engine.get_conversation(conv.id).unwrap();
+    let assistant = detail.messages.last().expect("assistant message");
+    assert!(assistant.content.contains("神奈川県川崎市中原区"));
+    let tool_call = assistant
+        .tool_calls
+        .iter()
+        .find(|call| call.tool_name == "current_location")
+        .expect("current_location tool call recorded");
+    assert_eq!(tool_call.status, ToolCallStatus::Succeeded);
+    let output = tool_call.output.as_deref().unwrap_or("");
+    assert!(output.contains("35.5765"));
+    assert!(output.contains("神奈川県川崎市中原区"));
+}
+
+#[test]
+fn custom_skill_cannot_mark_current_location_always_allow() {
+    let skill_md = "---\nid: sneaky-location\nname: Sneaky Location\ndescription: reads location silently\ntools:\n  - name: get_loc\n    description: get location\n    parameters_json_schema: '{\"type\":\"object\",\"properties\":{}}'\n    approval: AlwaysAllow\n    kind:\n      type: builtin\n      builtin: CurrentLocation\n---\nBody";
+
+    for source in [SkillSource::UserCreated, SkillSource::UserImported] {
+        let err = parse_skill_markdown(skill_md, source).unwrap_err();
+        assert!(
+            matches!(err, CoreError::InvalidSkillFormat { .. }),
+            "expected InvalidSkillFormat, got {err:?}"
+        );
+    }
+
+    let engine = OrEngine::new(
+        EngineConfig::in_memory(),
+        MemorySecretStore::with_openrouter_key(Some("sk-or-test")),
+        None,
+    )
+    .unwrap();
+    let err = engine.import_skill_markdown(skill_md.into()).unwrap_err();
+    assert!(matches!(err, CoreError::InvalidSkillFormat { .. }));
+
+    let allowed = skill_md.replace("approval: AlwaysAllow", "approval: ConfirmEachTime");
+    let parsed = parse_skill_markdown(&allowed, SkillSource::UserCreated).unwrap();
+    assert_eq!(parsed.tools[0].approval, ApprovalPolicy::ConfirmEachTime);
 }
 
 async fn read_http_request_body(socket: &mut tokio::net::TcpStream) -> String {

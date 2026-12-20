@@ -2,7 +2,9 @@ use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
 
-use crate::domain::tool::{HttpAuth, ToolKind, ToolSpec};
+use crate::domain::tool::{
+    ApprovalPolicy, BuiltinTool, HttpAuth, ToolKind, ToolSpec,
+};
 use crate::error::{CoreError, CoreResult};
 use crate::security::{escape_html, validate_http_tool_config};
 
@@ -20,7 +22,7 @@ const RESERVED_TOOL_NAMES: &[&str] = &[
 ];
 
 /// Bundled skill IDs that may never be overwritten by chat-driven installation.
-pub(crate) const BUNDLED_SKILL_IDS: &[&str] = &["web-research"];
+pub(crate) const BUNDLED_SKILL_IDS: &[&str] = &["android-location", "web-research"];
 
 /// Full skill definition combining `SKILL.md` system instructions with executable tool bindings.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
@@ -152,7 +154,10 @@ impl Skill {
 
 /// Bundled default skills embedded into the binary and seeded idempotently on startup.
 pub fn bundled_skill_documents() -> &'static [&'static str] {
-    &[include_str!("../../../../skills/web-research/SKILL.md")]
+    &[
+        include_str!("../../../../skills/android-location/SKILL.md"),
+        include_str!("../../../../skills/web-research/SKILL.md"),
+    ]
 }
 
 /// Removed preset skill IDs that should be purged from existing installs on startup.
@@ -311,6 +316,21 @@ pub(crate) fn parse_skill_markdown_with_options(
                     reason: format!("tool '{tool_name}' has invalid HTTP endpoint config: {e}"),
                 }
             })?;
+        }
+        if source != SkillSource::Bundled
+            && matches!(
+                tool.kind,
+                ToolKind::Builtin {
+                    builtin: BuiltinTool::CurrentLocation
+                }
+            )
+            && tool.approval != ApprovalPolicy::ConfirmEachTime
+        {
+            return Err(CoreError::InvalidSkillFormat {
+                reason: format!(
+                    "tool '{tool_name}' uses device location and must set `approval: ConfirmEachTime`"
+                ),
+            });
         }
         let schema_trimmed = tool.parameters_json_schema.trim();
         let parsed_schema: serde_json::Value =

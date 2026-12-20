@@ -18,6 +18,7 @@ fun CoreException.displayMessage(strings: AppStrings): String = when (this) {
     is CoreException.Storage -> strings.errStorage(reason)
     is CoreException.AuthRequired -> strings.errAuthRequired(provider, detail)
     is CoreException.OAuth -> strings.errOAuth(reason)
+    is CoreException.Location -> strings.errLocation(reason)
 }
 
 fun Throwable.displayMessage(strings: AppStrings): String = when (this) {

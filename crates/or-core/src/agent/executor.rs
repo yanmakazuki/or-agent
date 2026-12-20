@@ -8,7 +8,7 @@ use url::Url;
 
 use crate::build_http_client;
 use crate::domain::tool::{
-    BuiltinTool, HttpAuth, HttpMethod, HttpToolConfig, ToolKind, ToolSpec,
+    BuiltinTool, HttpAuth, HttpMethod, HttpToolConfig, LocationProvider, ToolKind, ToolSpec,
 };
 use crate::error::{CoreError, CoreResult, format_reqwest_error};
 use crate::oauth::OAuthManager;
@@ -20,6 +20,7 @@ use crate::security::{
 const MAX_FETCH_BYTES: usize = 256 * 1024;
 const MAX_FETCH_CHARS: usize = 16_000;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
+const LOCATION_TIMEOUT: Duration = Duration::from_secs(25);
 const MAX_REDIRECT_HOPS: usize = 5;
 
 /// Routes a model-requested tool call to its backing implementation (`Builtin` or `HttpEndpoint`).
@@ -27,12 +28,14 @@ pub(crate) struct ToolDispatcher {
     no_redirect_http: Client,
     safe_redirect_http: Client,
     oauth: Arc<OAuthManager>,
+    location_provider: Option<Arc<dyn LocationProvider>>,
     allow_local_http_for_test: bool,
 }
 
 impl ToolDispatcher {
     pub(crate) fn new(
         oauth: Arc<OAuthManager>,
+        location_provider: Option<Arc<dyn LocationProvider>>,
         allow_local_http_for_test: bool,
     ) -> CoreResult<Self> {
         let no_redirect_http = build_http_client(reqwest::redirect::Policy::none())?;
@@ -56,6 +59,7 @@ impl ToolDispatcher {
             no_redirect_http,
             safe_redirect_http,
             oauth,
+            location_provider,
             allow_local_http_for_test,
         })
     }
@@ -90,7 +94,54 @@ impl ToolDispatcher {
             }
             BuiltinTool::WebFetch => self.execute_web_fetch(arguments_json).await,
             BuiltinTool::WebSearch => self.execute_ddg_search(arguments_json).await,
+            BuiltinTool::CurrentLocation => self.execute_current_location(arguments_json).await,
         }
+    }
+
+    async fn execute_current_location(&self, arguments_json: &str) -> CoreResult<String> {
+        let args: Value = serde_json::from_str(arguments_json).unwrap_or_else(|_| json!({}));
+        let high_accuracy = args
+            .get("high_accuracy")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+
+        let Some(provider) = self.location_provider.clone() else {
+            return Err(CoreError::Location {
+                reason: "Device location provider is not available".to_owned(),
+            });
+        };
+
+        let joined = tokio::time::timeout(
+            LOCATION_TIMEOUT,
+            tokio::task::spawn_blocking(move || provider.get_current_location(high_accuracy)),
+        )
+        .await
+        .map_err(|_| CoreError::Location {
+            reason: "Location request timed out".to_owned(),
+        })?
+        .map_err(|e| CoreError::Location {
+            reason: format!("Location task failed: {e}"),
+        })?;
+
+        let location = joined?;
+        if !location.latitude.is_finite()
+            || !(-90.0..=90.0).contains(&location.latitude)
+            || !location.longitude.is_finite()
+            || !(-180.0..=180.0).contains(&location.longitude)
+        {
+            return Err(CoreError::Location {
+                reason: "Location provider returned out-of-range coordinates".to_owned(),
+            });
+        }
+
+        Ok(json!({
+            "latitude": location.latitude,
+            "longitude": location.longitude,
+            "accuracy_meters": location.accuracy_meters,
+            "address": location.address,
+            "captured_at_unix_ms": location.captured_at_unix_ms,
+        })
+        .to_string())
     }
 
     async fn execute_web_fetch(&self, arguments_json: &str) -> CoreResult<String> {

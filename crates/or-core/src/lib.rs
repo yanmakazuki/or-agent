@@ -28,7 +28,7 @@ use crate::domain::skill::{
     bundled_skill_documents, installable_skill_templates, parse_skill_markdown,
 };
 use crate::domain::tool::{
-    ApprovalDecision, ToolSpec, WebSearchConfig, WebSearchMode,
+    ApprovalDecision, LocationProvider, ToolSpec, WebSearchConfig, WebSearchMode,
 };
 use crate::error::{CoreError, CoreResult};
 use crate::oauth::{
@@ -126,8 +126,9 @@ impl OrEngine {
     pub fn new(
         config: EngineConfig,
         secret_store: Arc<dyn SecretStore>,
+        location_provider: Option<Arc<dyn LocationProvider>>,
     ) -> CoreResult<Arc<Self>> {
-        Self::with_oauth_endpoints(config, secret_store, None, None, false)
+        Self::with_oauth_endpoints(config, secret_store, location_provider, None, None, false)
     }
 
     // --- Model Catalog ---
@@ -461,6 +462,7 @@ impl OrEngine {
     pub(crate) fn with_oauth_endpoints(
         config: EngineConfig,
         secret_store: Arc<dyn SecretStore>,
+        location_provider: Option<Arc<dyn LocationProvider>>,
         oauth_auth_endpoint: Option<String>,
         oauth_token_endpoint: Option<String>,
         allow_local_http_for_test: bool,
@@ -499,6 +501,7 @@ impl OrEngine {
         ));
         let dispatcher = Arc::new(ToolDispatcher::new(
             Arc::clone(&oauth),
+            location_provider,
             allow_local_http_for_test,
         )?);
 
@@ -525,6 +528,7 @@ impl OrEngine {
         Self::with_oauth_endpoints(
             config,
             secret_store,
+            None,
             oauth_auth_endpoint,
             oauth_token_endpoint,
             true,

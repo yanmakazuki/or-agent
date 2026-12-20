@@ -158,6 +158,7 @@ interface AppStrings {
     fun errStorage(reason: String): String
     fun errAuthRequired(provider: String, detail: String): String
     fun errOAuth(reason: String): String
+    fun errLocation(reason: String): String
     val errUnknown: String
     val apiKeyInvalidCharsMessage: String
 }
@@ -336,6 +337,7 @@ tools:
     override fun errStorage(reason: String) = "ストレージエラー: $reason"
     override fun errAuthRequired(provider: String, detail: String) = "認証が必要 ($provider): $detail"
     override fun errOAuth(reason: String) = "OAuth認証エラー: $reason"
+    override fun errLocation(reason: String) = "位置情報エラー: $reason"
     override val errUnknown = "不明なエラーが発生しました"
     override val apiKeyInvalidCharsMessage =
         "APIキーに使用できない文字が含まれています。半角英数字のみで入力してください。"
@@ -515,6 +517,7 @@ State the conclusion first in three lines, then list the source URLs.
     override fun errStorage(reason: String) = "Storage error: $reason"
     override fun errAuthRequired(provider: String, detail: String) = "Auth required ($provider): $detail"
     override fun errOAuth(reason: String) = "OAuth error: $reason"
+    override fun errLocation(reason: String) = "Location error: $reason"
     override val errUnknown = "An unknown error occurred"
     override val apiKeyInvalidCharsMessage =
         "API key contains unsupported characters. Use printable ASCII characters only."
