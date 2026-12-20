@@ -1,5 +1,6 @@
 package dev.oragent.app.ui
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -8,24 +9,23 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.AssistChip
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -36,6 +36,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -68,183 +75,282 @@ fun ComposerBar(
     onSend: () -> Unit,
     onCancel: () -> Unit,
 ) {
-    var showWebMenu by remember { mutableStateOf(false) }
+    var showMenu by remember { mutableStateOf(false) }
+    val colorScheme = MaterialTheme.colorScheme
 
-    Surface(
-        tonalElevation = 3.dp,
+    Box(
         modifier = Modifier
             .fillMaxWidth()
+            .background(
+                Brush.verticalGradient(
+                    listOf(
+                        Color.Transparent,
+                        colorScheme.background.copy(alpha = 0.90f),
+                        colorScheme.background,
+                    )
+                )
+            )
             .navigationBarsPadding()
             .imePadding(),
     ) {
-        Column(
+        Surface(
+            color = colorScheme.surfaceContainer,
+            shape = RoundedCornerShape(26.dp),
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+                .padding(start = 10.dp, end = 10.dp, top = 14.dp, bottom = 8.dp),
         ) {
-            Row(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Box {
-                    FilterChip(
-                        selected = webSearch.mode != WebSearchMode.DISABLED,
-                        onClick = { showWebMenu = true },
-                        label = { Text(formatWebSearchLabel(webSearch, strings), maxLines = 1, softWrap = false) },
-                    )
-                    DropdownMenu(
-                        expanded = showWebMenu,
-                        onDismissRequest = { showWebMenu = false },
+                if (pendingImages.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(start = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        DropdownMenuItem(
-                            text = { Text(strings.webSearchOff) },
-                            onClick = {
-                                onUpdateWebSearch(
-                                    webSearch.copy(
-                                        mode = WebSearchMode.DISABLED,
-                                        enableXSearch = false,
-                                    )
-                                )
-                                showWebMenu = false
-                            },
-                        )
-                        listOf(
-                            WebSearchEngine.AUTO to strings.webSearchOpenRouterAuto,
-                            WebSearchEngine.EXA to strings.webSearchOpenRouterExa,
-                            WebSearchEngine.NATIVE to strings.webSearchOpenRouterNative,
-                            WebSearchEngine.PERPLEXITY to strings.webSearchOpenRouterPerplexity,
-                        ).forEach { (engine, label) ->
+                        pendingImages.forEachIndexed { index, image ->
+                            PendingImageThumbnail(
+                                image = image,
+                                removeDescription = strings.removeImageDesc,
+                                onRemove = { onRemoveImage(index) },
+                            )
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.Bottom,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Box {
+                        IconButton(
+                            onClick = { showMenu = true },
+                            modifier = Modifier
+                                .size(40.dp)
+                                .semantics { contentDescription = strings.composerMoreActions },
+                        ) {
+                            PlusIcon()
+                        }
+                        DropdownMenu(
+                            expanded = showMenu,
+                            onDismissRequest = { showMenu = false },
+                        ) {
                             DropdownMenuItem(
-                                text = { Text(label) },
+                                text = { Text(strings.addImageMenu) },
+                                enabled = !isGenerating && pendingImages.size < MAX_ATTACHED_IMAGES,
+                                onClick = {
+                                    showMenu = false
+                                    onPickImages()
+                                },
+                            )
+                            HorizontalDivider()
+                            DropdownMenuItem(
+                                text = { Text(strings.webSearchOff) },
+                                onClick = {
+                                    onUpdateWebSearch(
+                                        webSearch.copy(
+                                            mode = WebSearchMode.DISABLED,
+                                            enableXSearch = false,
+                                        )
+                                    )
+                                    showMenu = false
+                                },
+                            )
+                            listOf(
+                                WebSearchEngine.AUTO to strings.webSearchOpenRouterAuto,
+                                WebSearchEngine.EXA to strings.webSearchOpenRouterExa,
+                                WebSearchEngine.NATIVE to strings.webSearchOpenRouterNative,
+                                WebSearchEngine.PERPLEXITY to strings.webSearchOpenRouterPerplexity,
+                            ).forEach { (engine, label) ->
+                                DropdownMenuItem(
+                                    text = { Text(label) },
+                                    onClick = {
+                                        onUpdateWebSearch(
+                                            WebSearchConfig(
+                                                mode = WebSearchMode.OPEN_ROUTER_SERVER,
+                                                engine = engine,
+                                                maxResults = 5u,
+                                                enableXSearch = webSearch.enableXSearch,
+                                            )
+                                        )
+                                        showMenu = false
+                                    },
+                                )
+                            }
+                            DropdownMenuItem(
+                                text = { Text(strings.webSearchLocalDdg) },
                                 onClick = {
                                     onUpdateWebSearch(
                                         WebSearchConfig(
-                                            mode = WebSearchMode.OPEN_ROUTER_SERVER,
-                                            engine = engine,
+                                            mode = WebSearchMode.CLIENT_DUCK_DUCK_GO,
+                                            engine = WebSearchEngine.AUTO,
                                             maxResults = 5u,
-                                            enableXSearch = webSearch.enableXSearch,
+                                            enableXSearch = false,
                                         )
                                     )
-                                    showWebMenu = false
+                                    showMenu = false
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = {
+                                    val xSearchActive = webSearch.mode == WebSearchMode.OPEN_ROUTER_SERVER &&
+                                        webSearch.enableXSearch
+                                    Text(strings.webSearchXSearchToggle(xSearchActive))
+                                },
+                                onClick = {
+                                    val updated = if (webSearch.mode == WebSearchMode.OPEN_ROUTER_SERVER) {
+                                        webSearch.copy(enableXSearch = !webSearch.enableXSearch)
+                                    } else {
+                                        WebSearchConfig(
+                                            mode = WebSearchMode.OPEN_ROUTER_SERVER,
+                                            engine = WebSearchEngine.AUTO,
+                                            maxResults = 5u,
+                                            enableXSearch = true,
+                                        )
+                                    }
+                                    onUpdateWebSearch(updated)
+                                    showMenu = false
+                                },
+                            )
+                            HorizontalDivider()
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        if (activeSkillCount > 0) {
+                                            strings.skillsActive(activeSkillCount)
+                                        } else {
+                                            strings.selectSkills
+                                        }
+                                    )
+                                },
+                                onClick = {
+                                    showMenu = false
+                                    onOpenSkills()
                                 },
                             )
                         }
-                        DropdownMenuItem(
-                            text = { Text(strings.webSearchLocalDdg) },
-                            onClick = {
-                                onUpdateWebSearch(
-                                    WebSearchConfig(
-                                        mode = WebSearchMode.CLIENT_DUCK_DUCK_GO,
-                                        engine = WebSearchEngine.AUTO,
-                                        maxResults = 5u,
-                                        enableXSearch = false,
-                                    )
-                                )
-                                showWebMenu = false
-                            },
-                        )
-                        HorizontalDivider()
-                        DropdownMenuItem(
-                            text = {
-                                val xSearchActive = webSearch.mode == WebSearchMode.OPEN_ROUTER_SERVER &&
-                                    webSearch.enableXSearch
-                                Text(strings.webSearchXSearchToggle(xSearchActive))
-                            },
-                            onClick = {
-                                val updated = if (webSearch.mode == WebSearchMode.OPEN_ROUTER_SERVER) {
-                                    webSearch.copy(enableXSearch = !webSearch.enableXSearch)
-                                } else {
-                                    WebSearchConfig(
-                                        mode = WebSearchMode.OPEN_ROUTER_SERVER,
-                                        engine = WebSearchEngine.AUTO,
-                                        maxResults = 5u,
-                                        enableXSearch = true,
+                    }
+
+                    BasicTextField(
+                        value = prompt,
+                        onValueChange = onPromptChange,
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(vertical = 8.dp),
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(
+                            color = colorScheme.onSurface,
+                        ),
+                        cursorBrush = SolidColor(colorScheme.primary),
+                        maxLines = 5,
+                        decorationBox = { innerTextField ->
+                            Box(
+                                modifier = Modifier.fillMaxWidth(),
+                                contentAlignment = Alignment.CenterStart,
+                            ) {
+                                if (prompt.isEmpty()) {
+                                    Text(
+                                        text = strings.messagePlaceholder,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+                                        maxLines = 1,
                                     )
                                 }
-                                onUpdateWebSearch(updated)
-                                showWebMenu = false
-                            },
-                        )
+                                innerTextField()
+                            }
+                        },
+                    )
+
+                    if (isGenerating) {
+                        FilledIconButton(
+                            onClick = onCancel,
+                            modifier = Modifier.size(42.dp),
+                            colors = IconButtonDefaults.filledIconButtonColors(
+                                containerColor = colorScheme.error,
+                                contentColor = colorScheme.onError,
+                            ),
+                        ) {
+                            StopIcon()
+                        }
+                    } else {
+                        FilledIconButton(
+                            onClick = onSend,
+                            enabled = prompt.isNotBlank() || pendingImages.isNotEmpty(),
+                            modifier = Modifier.size(42.dp),
+                        ) {
+                            SendArrowIcon()
+                        }
                     }
                 }
 
-                FilterChip(
-                    selected = activeSkillCount > 0,
-                    onClick = onOpenSkills,
-                    label = {
-                        Text(
-                            text = if (activeSkillCount > 0) {
-                                strings.skillsActive(activeSkillCount)
-                            } else {
-                                strings.selectSkills
-                            },
-                            maxLines = 1,
-                            softWrap = false,
-                        )
-                    },
-                )
-
-                AssistChip(
-                    onClick = onPickImages,
-                    enabled = !isGenerating && pendingImages.size < MAX_ATTACHED_IMAGES,
-                    label = { Text(strings.attachImage, maxLines = 1, softWrap = false) },
-                )
-            }
-
-            if (pendingImages.isNotEmpty()) {
-                Spacer(modifier = Modifier.height(6.dp))
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    pendingImages.forEachIndexed { index, image ->
-                        PendingImageThumbnail(
-                            image = image,
-                            removeDescription = strings.removeImageDesc,
-                            onRemove = { onRemoveImage(index) },
-                        )
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(6.dp))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.Bottom,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                OutlinedTextField(
-                    value = prompt,
-                    onValueChange = onPromptChange,
-                    modifier = Modifier.weight(1f),
-                    maxLines = 5,
-                    placeholder = { Text(strings.messagePlaceholder) },
-                )
-                if (isGenerating) {
-                    Button(
-                        onClick = onCancel,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.error,
-                        ),
+                if (webSearch.mode != WebSearchMode.DISABLED || activeSkillCount > 0) {
+                    Row(
+                        modifier = Modifier.padding(start = 46.dp, bottom = 2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text(strings.stop, maxLines = 1, softWrap = false)
-                    }
-                } else {
-                    Button(
-                        onClick = onSend,
-                        enabled = prompt.isNotBlank() || pendingImages.isNotEmpty(),
-                    ) {
-                        Text(strings.send, maxLines = 1, softWrap = false)
+                        if (webSearch.mode != WebSearchMode.DISABLED) {
+                            Text(
+                                text = formatWebSearchLabel(webSearch, strings),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                        if (activeSkillCount > 0) {
+                            Text(
+                                text = strings.skillsActive(activeSkillCount),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun PlusIcon() {
+    val color = LocalContentColor.current
+    Canvas(modifier = Modifier.size(20.dp)) {
+        val stroke = 2.dp.toPx()
+        drawLine(color, Offset(size.width / 2f, size.height * 0.18f), Offset(size.width / 2f, size.height * 0.82f), stroke, StrokeCap.Round)
+        drawLine(color, Offset(size.width * 0.18f, size.height / 2f), Offset(size.width * 0.82f, size.height / 2f), stroke, StrokeCap.Round)
+    }
+}
+
+@Composable
+private fun SendArrowIcon() {
+    val color = LocalContentColor.current
+    Canvas(modifier = Modifier.size(18.dp)) {
+        val stroke = 2.1.dp.toPx()
+        val cx = size.width / 2f
+        drawLine(color, Offset(cx, size.height * 0.84f), Offset(cx, size.height * 0.18f), stroke, StrokeCap.Round)
+        drawLine(color, Offset(cx, size.height * 0.18f), Offset(size.width * 0.24f, size.height * 0.44f), stroke, StrokeCap.Round)
+        drawLine(color, Offset(cx, size.height * 0.18f), Offset(size.width * 0.76f, size.height * 0.44f), stroke, StrokeCap.Round)
+    }
+}
+
+@Composable
+private fun StopIcon() {
+    val color = LocalContentColor.current
+    Canvas(modifier = Modifier.size(14.dp)) {
+        drawRoundRect(
+            color = color,
+            size = Size(size.width, size.height),
+            cornerRadius = CornerRadius(2.5.dp.toPx()),
+        )
     }
 }
 
@@ -270,7 +376,7 @@ private fun PendingImageThumbnail(
                 modifier = Modifier
                     .size(72.dp)
                     .clip(MaterialTheme.shapes.medium)
-                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                    .background(MaterialTheme.colorScheme.surfaceContainerHighest),
             )
         }
         Box(
@@ -278,7 +384,7 @@ private fun PendingImageThumbnail(
                 .align(Alignment.TopEnd)
                 .size(22.dp)
                 .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.surface)
+                .background(MaterialTheme.colorScheme.surfaceContainerHighest)
                 .clickable(onClick = onRemove)
                 .semantics { contentDescription = removeDescription },
             contentAlignment = Alignment.Center,

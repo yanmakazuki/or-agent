@@ -157,11 +157,12 @@ fun ChatScreen(viewModel: ChatViewModel, strings: AppStrings) {
                     },
                     title = {
                         val currentModelId = state.conversation?.modelId
+                        val currentModel = currentModelId?.let { id -> state.models.find { it.id == id } }
                         val displayModel = currentModelId?.let { id ->
-                            state.models.find { it.id == id }?.name ?: id
+                            shortModelDisplayName(currentModel, id)
                         } ?: strings.noModelSelected
                         Surface(
-                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
                             shape = MaterialTheme.shapes.medium,
                             modifier = Modifier
                                 .fillMaxWidth()

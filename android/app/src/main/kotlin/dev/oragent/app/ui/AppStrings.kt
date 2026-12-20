@@ -69,6 +69,12 @@ interface AppStrings {
     val reasoningCollapsed: String
     fun toolsExpanded(count: Int): String
     fun toolsCollapsed(count: Int): String
+    fun toolsRunning(count: Int): String
+    val copyAction: String
+    val reasoningShowAction: String
+    val reasoningHideAction: String
+    val addImageMenu: String
+    val composerMoreActions: String
     val toolStatusRunning: String
     val toolStatusAwaitingApproval: String
     val toolStatusSucceeded: String
@@ -234,8 +240,14 @@ object JapaneseStrings : AppStrings {
     override val generatingResponse = "応答を生成中…"
     override val reasoningExpanded = "▼ 思考過程 (Reasoning)"
     override val reasoningCollapsed = "▶ 思考過程を表示"
-    override fun toolsExpanded(count: Int) = "▼ スキル・ツール実行 ($count)"
-    override fun toolsCollapsed(count: Int) = "▶ スキル・ツール実行 ($count)"
+    override fun toolsExpanded(count: Int) = "⚡ ${count}件のアクションを実行済み ▾"
+    override fun toolsCollapsed(count: Int) = "⚡ ${count}件のアクションを実行済み ▸"
+    override fun toolsRunning(count: Int) = "⚡ ${count}件のアクションを実行中 ▸"
+    override val copyAction = "コピー"
+    override val reasoningShowAction = "思考プロセスを見る"
+    override val reasoningHideAction = "思考プロセスを隠す"
+    override val addImageMenu = "画像を追加"
+    override val composerMoreActions = "その他の操作"
     override val toolStatusRunning = "実行中…"
     override val toolStatusAwaitingApproval = "承認待ち"
     override val toolStatusSucceeded = "完了"
@@ -424,8 +436,14 @@ object EnglishStrings : AppStrings {
     override val generatingResponse = "Generating response…"
     override val reasoningExpanded = "▼ Reasoning"
     override val reasoningCollapsed = "▶ Show reasoning"
-    override fun toolsExpanded(count: Int) = "▼ Skill / tool calls ($count)"
-    override fun toolsCollapsed(count: Int) = "▶ Skill / tool calls ($count)"
+    override fun toolsExpanded(count: Int) = "⚡ $count actions completed ▾"
+    override fun toolsCollapsed(count: Int) = "⚡ $count actions completed ▸"
+    override fun toolsRunning(count: Int) = "⚡ Running $count actions ▸"
+    override val copyAction = "Copy"
+    override val reasoningShowAction = "Show reasoning"
+    override val reasoningHideAction = "Hide reasoning"
+    override val addImageMenu = "Add image"
+    override val composerMoreActions = "More actions"
     override val toolStatusRunning = "Running…"
     override val toolStatusAwaitingApproval = "Awaiting approval"
     override val toolStatusSucceeded = "Done"

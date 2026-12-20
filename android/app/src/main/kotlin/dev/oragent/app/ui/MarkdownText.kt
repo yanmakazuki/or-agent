@@ -151,7 +151,7 @@ fun MarkdownText(markdown: String, modifier: Modifier = Modifier) {
     SelectionContainer {
         Column(
             modifier = modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             blocks.forEach { block ->
                 when (block) {
@@ -173,7 +173,7 @@ fun MarkdownText(markdown: String, modifier: Modifier = Modifier) {
 private fun rememberInlineAnnotated(text: String): AnnotatedString {
     val tokens = remember(text) { parseInlineMarkdown(text) }
     val linkColor = MaterialTheme.colorScheme.primary
-    val codeBackground = MaterialTheme.colorScheme.surface.copy(alpha = 0.7f)
+    val codeBackground = MaterialTheme.colorScheme.surfaceContainerHigh
     return remember(tokens, linkColor, codeBackground) {
         buildInlineAnnotatedString(tokens, linkColor, codeBackground)
     }
@@ -182,15 +182,17 @@ private fun rememberInlineAnnotated(text: String): AnnotatedString {
 @Composable
 private fun RenderHeading(block: MarkdownBlock.Heading) {
     val style = when (block.level) {
-        1 -> MaterialTheme.typography.titleLarge
-        2 -> MaterialTheme.typography.titleMedium
+        1 -> MaterialTheme.typography.headlineSmall
+        2 -> MaterialTheme.typography.titleLarge
+        3 -> MaterialTheme.typography.titleMedium
         else -> MaterialTheme.typography.titleSmall
     }
     Text(
         text = rememberInlineAnnotated(block.text),
         style = style,
         fontWeight = FontWeight.Bold,
-        modifier = Modifier.padding(top = if (block.level <= 2) 4.dp else 2.dp),
+        color = MaterialTheme.colorScheme.onSurface,
+        modifier = Modifier.padding(top = if (block.level <= 2) 6.dp else 3.dp),
     )
 }
 
@@ -206,11 +208,11 @@ private fun RenderParagraph(block: MarkdownBlock.Paragraph) {
 private fun RenderCodeBlock(block: MarkdownBlock.CodeBlock) {
     val colorScheme = MaterialTheme.colorScheme
     Surface(
-        color = colorScheme.surface,
-        shape = MaterialTheme.shapes.small,
+        color = colorScheme.surfaceContainerLow,
+        shape = MaterialTheme.shapes.medium,
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Column(modifier = Modifier.padding(10.dp)) {
+        Column(modifier = Modifier.padding(12.dp)) {
             if (!block.language.isNullOrBlank()) {
                 Text(
                     text = block.language,
@@ -239,8 +241,8 @@ private fun RenderBlockquote(block: MarkdownBlock.Blockquote) {
         modifier = Modifier
             .fillMaxWidth()
             .height(IntrinsicSize.Min)
-            .clip(MaterialTheme.shapes.small)
-            .background(colorScheme.primary.copy(alpha = 0.08f)),
+            .clip(MaterialTheme.shapes.medium)
+            .background(colorScheme.surfaceContainerLow),
     ) {
         Box(
             modifier = Modifier
@@ -270,20 +272,20 @@ private fun RenderHorizontalRule() {
 @Composable
 private fun RenderBulletList(block: MarkdownBlock.BulletList) {
     val colorScheme = MaterialTheme.colorScheme
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         block.items.forEach { item ->
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = (item.level.coerceAtLeast(0) * 16).dp),
+                    .padding(start = (item.level.coerceAtLeast(0) * 18).dp),
             ) {
                 Text(
                     text = "•",
                     style = MaterialTheme.typography.bodyMedium,
                     color = colorScheme.primary,
                     modifier = Modifier
-                        .widthIn(min = 16.dp)
-                        .padding(end = 4.dp),
+                        .widthIn(min = 18.dp)
+                        .padding(end = 6.dp),
                 )
                 Text(
                     text = rememberInlineAnnotated(item.text),
@@ -302,20 +304,21 @@ private fun RenderOrderedList(block: MarkdownBlock.OrderedList) {
         val maxDigits = block.items.maxOfOrNull { "${it.number}.".length } ?: 1
         (maxDigits * 8 + 6).dp
     }
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         block.items.forEach { item ->
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = (item.level.coerceAtLeast(0) * 16).dp),
+                    .padding(start = (item.level.coerceAtLeast(0) * 18).dp),
             ) {
                 Text(
                     text = "${item.number}.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = colorScheme.onSurfaceVariant,
+                    fontWeight = FontWeight.Medium,
                     modifier = Modifier
                         .widthIn(min = markerWidth)
-                        .padding(end = 4.dp),
+                        .padding(end = 6.dp),
                 )
                 Text(
                     text = rememberInlineAnnotated(item.text),
@@ -342,8 +345,8 @@ private fun RenderTable(block: MarkdownBlock.Table) {
     }
     val contentWidth = desiredWidths.fold(0.dp) { total, width -> total + width } + (columnCount - 1).dp
     Surface(
-        color = colorScheme.surface.copy(alpha = 0.45f),
-        shape = MaterialTheme.shapes.small,
+        color = colorScheme.surfaceContainerLow,
+        shape = MaterialTheme.shapes.medium,
         border = BorderStroke(1.dp, colorScheme.outlineVariant),
         modifier = Modifier.fillMaxWidth(),
     ) {
@@ -380,7 +383,7 @@ private fun RenderTableRow(
     isHeader: Boolean,
 ) {
     val colorScheme = MaterialTheme.colorScheme
-    val background = if (isHeader) colorScheme.surface.copy(alpha = 0.85f) else Color.Transparent
+    val background = if (isHeader) colorScheme.surfaceContainerHigh else Color.Transparent
     Row(
         modifier = Modifier
             .width(rowWidth)
@@ -397,7 +400,7 @@ private fun RenderTableRow(
             Box(
                 modifier = Modifier
                     .width(columnWidth)
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                    .padding(horizontal = 10.dp, vertical = 10.dp),
                 contentAlignment = Alignment.CenterStart,
             ) {
                 Text(

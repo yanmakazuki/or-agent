@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -16,24 +17,30 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import uniffi.or_core.ImageAttachment
 import uniffi.or_core.MessageRecord
 import uniffi.or_core.MessageRole
 import uniffi.or_core.ToolCallRecord
@@ -43,78 +50,132 @@ import uniffi.or_core.UrlCitation
 @Composable
 fun MessageItem(message: MessageRecord, strings: AppStrings) {
     val isUser = message.role == MessageRole.USER
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start,
-    ) {
-        Surface(
-            color = if (isUser) {
-                MaterialTheme.colorScheme.primaryContainer
-            } else {
-                MaterialTheme.colorScheme.surfaceVariant
-            },
-            shape = MaterialTheme.shapes.large,
-            modifier = if (isUser) Modifier.widthIn(max = 320.dp) else Modifier.fillMaxWidth(0.95f),
+    if (isUser) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.End,
         ) {
-            Column(
-                modifier = Modifier
-                    .padding(12.dp)
-                    .animateContentSize(),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+            Surface(
+                color = MaterialTheme.colorScheme.primaryContainer,
+                shape = RoundedCornerShape(18.dp),
+                modifier = Modifier.widthIn(max = 320.dp),
             ) {
-                if (!message.reasoning.isNullOrBlank()) {
-                    ReasoningBlock(reasoning = message.reasoning.orEmpty(), strings = strings)
-                }
-                if (message.toolCalls.isNotEmpty()) {
-                    ToolCallsBlock(toolCalls = message.toolCalls, strings = strings)
-                }
-                if (message.images.isNotEmpty()) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        message.images.forEach { attachment ->
-                            val bitmap = rememberDecodedThumbnail(attachment, maxEdgePx = 384)
-                            if (bitmap != null) {
-                                Image(
-                                    bitmap = bitmap,
-                                    contentDescription = null,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier
-                                        .size(128.dp)
-                                        .clip(MaterialTheme.shapes.medium),
-                                )
-                            }
-                        }
-                    }
-                }
-                if (message.content.isNotBlank()) {
-                    if (isUser) {
+                Column(
+                    modifier = Modifier
+                        .padding(horizontal = 14.dp, vertical = 10.dp)
+                        .animateContentSize(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    UserImagesRow(message.images)
+                    if (message.content.isNotBlank()) {
                         SelectionContainer {
                             Text(
                                 text = message.content,
                                 style = MaterialTheme.typography.bodyMedium,
                             )
                         }
-                    } else {
-                        MarkdownText(markdown = message.content)
                     }
                 }
-                if (message.citations.isNotEmpty()) {
-                    CitationsBlock(citations = message.citations, strings = strings)
-                }
-                message.usage?.let { u ->
-                    Text(
-                        text = strings.usageSummary(
-                            totalTokens = (u.promptTokens + u.completionTokens).toInt(),
-                            webSearches = u.webSearchRequests.toInt(),
-                        ),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
+            }
+        }
+        return
+    }
+
+    val clipboard = LocalClipboardManager.current
+    var reasoningExpanded by remember(message.id) { mutableStateOf(false) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp)
+            .animateContentSize(),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        val reasoning = message.reasoning.orEmpty()
+        if (reasoningExpanded && reasoning.isNotBlank()) {
+            ReasoningContent(reasoning = reasoning)
+        }
+        if (message.toolCalls.isNotEmpty()) {
+            ToolCallsBlock(toolCalls = message.toolCalls, strings = strings)
+        }
+        if (message.content.isNotBlank()) {
+            MarkdownText(markdown = message.content)
+        }
+        if (message.citations.isNotEmpty()) {
+            CitationsBlock(citations = message.citations, strings = strings)
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            if (message.content.isNotBlank()) {
+                MessageActionButton(
+                    label = "⧉ ${strings.copyAction}",
+                    onClick = { clipboard.setText(AnnotatedString(message.content)) },
+                )
+            }
+            if (reasoning.isNotBlank()) {
+                MessageActionButton(
+                    label = if (reasoningExpanded) {
+                        strings.reasoningHideAction
+                    } else {
+                        strings.reasoningShowAction
+                    },
+                    onClick = { reasoningExpanded = !reasoningExpanded },
+                )
+            }
+            Spacer(modifier = Modifier.weight(1f))
+            message.usage?.let { u ->
+                Text(
+                    text = strings.usageSummary(
+                        totalTokens = (u.promptTokens + u.completionTokens).toInt(),
+                        webSearches = u.webSearchRequests.toInt(),
+                    ),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MessageActionButton(label: String, onClick: () -> Unit) {
+    TextButton(
+        onClick = onClick,
+        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            softWrap = false,
+        )
+    }
+}
+
+@Composable
+private fun UserImagesRow(images: List<ImageAttachment>) {
+    if (images.isEmpty()) return
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        images.forEach { attachment ->
+            val bitmap = rememberDecodedThumbnail(attachment, maxEdgePx = 384)
+            if (bitmap != null) {
+                Image(
+                    bitmap = bitmap,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .size(128.dp)
+                        .clip(MaterialTheme.shapes.medium),
+                )
             }
         }
     }
@@ -128,67 +189,47 @@ fun StreamingAssistantItem(
     citations: List<UrlCitation>,
     strings: AppStrings,
 ) {
-    Surface(
-        color = MaterialTheme.colorScheme.surfaceVariant,
-        shape = MaterialTheme.shapes.large,
-        modifier = Modifier.fillMaxWidth(0.94f),
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp)
+            .animateContentSize(),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Column(
-            modifier = Modifier
-                .padding(12.dp)
-                .animateContentSize(),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            if (reasoning.isNotBlank()) {
-                ReasoningBlock(reasoning = reasoning, strings = strings, initiallyExpanded = true)
-            }
-            if (toolCalls.isNotEmpty()) {
-                ToolCallsBlock(toolCalls = toolCalls, strings = strings)
-            }
-            if (text.isNotBlank()) {
-                MarkdownText(markdown = text)
-            } else {
-                Text(
-                    text = strings.generatingResponse,
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-            }
-            if (citations.isNotEmpty()) {
-                CitationsBlock(citations = citations, strings = strings)
-            }
+        if (reasoning.isNotBlank()) {
+            ReasoningContent(reasoning = reasoning)
+        }
+        if (toolCalls.isNotEmpty()) {
+            ToolCallsBlock(toolCalls = toolCalls, strings = strings)
+        }
+        if (text.isNotBlank()) {
+            MarkdownText(markdown = text)
+        } else {
+            Text(
+                text = strings.generatingResponse,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        if (citations.isNotEmpty()) {
+            CitationsBlock(citations = citations, strings = strings)
         }
     }
 }
 
 @Composable
-private fun ReasoningBlock(
-    reasoning: String,
-    strings: AppStrings,
-    initiallyExpanded: Boolean = false,
-) {
-    var expanded by remember { mutableStateOf(initiallyExpanded) }
+private fun ReasoningContent(reasoning: String) {
     Surface(
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.7f),
-        shape = MaterialTheme.shapes.small,
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable { expanded = !expanded },
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = MaterialTheme.shapes.medium,
+        modifier = Modifier.fillMaxWidth(),
     ) {
-        Column(modifier = Modifier.padding(8.dp)) {
-            Text(
-                text = if (expanded) strings.reasoningExpanded else strings.reasoningCollapsed,
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.SemiBold,
-            )
-            if (expanded) {
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = reasoning,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
+        Text(
+            text = reasoning,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+        )
     }
 }
 
@@ -199,25 +240,30 @@ private fun ToolCallsBlock(
     initiallyExpanded: Boolean = false,
 ) {
     var expanded by remember { mutableStateOf(initiallyExpanded) }
+    val isRunning = toolCalls.any { tc ->
+        tc.status == ToolCallStatus.RUNNING || tc.status == ToolCallStatus.AWAITING_APPROVAL
+    }
+    val header = when {
+        isRunning -> strings.toolsRunning(toolCalls.size)
+        expanded -> strings.toolsExpanded(toolCalls.size)
+        else -> strings.toolsCollapsed(toolCalls.size)
+    }
     Surface(
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.7f),
-        shape = MaterialTheme.shapes.small,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = MaterialTheme.shapes.medium,
         modifier = Modifier
             .fillMaxWidth()
             .clickable { expanded = !expanded },
     ) {
         Column(
-            modifier = Modifier.padding(8.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Text(
-                text = if (expanded) {
-                    strings.toolsExpanded(toolCalls.size)
-                } else {
-                    strings.toolsCollapsed(toolCalls.size)
-                },
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.SemiBold,
+                text = header,
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -241,13 +287,13 @@ private fun ToolCallCard(record: ToolCallRecord, strings: AppStrings) {
         ToolCallStatus.FAILED -> strings.toolStatusFailed
     }
     Surface(
-        color = MaterialTheme.colorScheme.surface,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
         shape = MaterialTheme.shapes.small,
         modifier = Modifier
             .fillMaxWidth()
             .clickable { showDetail = !showDetail },
     ) {
-        Column(modifier = Modifier.padding(8.dp)) {
+        Column(modifier = Modifier.padding(10.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -256,6 +302,9 @@ private fun ToolCallCard(record: ToolCallRecord, strings: AppStrings) {
                     text = "⚙ ${record.toolName}",
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
                 )
                 Text(
                     text = statusText,
@@ -292,6 +341,7 @@ private fun CitationsBlock(citations: List<UrlCitation>, strings: AppStrings) {
             text = strings.sourcesLabel,
             style = MaterialTheme.typography.labelSmall,
             fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(6.dp),

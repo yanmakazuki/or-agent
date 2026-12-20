@@ -42,6 +42,18 @@ import java.util.Locale
 import uniffi.or_core.ModelFilter
 import uniffi.or_core.ModelSpec
 
+private val TRAILING_NUMERIC_SUFFIX = Regex("\\s+\\d{4}$")
+
+internal fun shortModelDisplayName(model: ModelSpec?, fallbackId: String): String {
+    val raw = model?.name?.trim().orEmpty().ifEmpty { fallbackId }
+    val withoutProvider = raw.substringAfter(": ", raw).trim().ifEmpty { raw }
+    return withoutProvider
+        .replace(TRAILING_NUMERIC_SUFFIX, "")
+        .substringBefore(" (")
+        .trim()
+        .ifEmpty { withoutProvider }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ModelPickerSheet(
