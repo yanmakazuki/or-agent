@@ -71,6 +71,19 @@ fun ChatScreen(viewModel: ChatViewModel, strings: AppStrings) {
     var showWorkspaceDialog by remember { mutableStateOf(false) }
     var inputPrompt by rememberSaveable { mutableStateOf("") }
 
+    LaunchedEffect(state.pendingSharedText) {
+        val shared = state.pendingSharedText ?: return@LaunchedEffect
+        inputPrompt = mergeIntoPrompt(inputPrompt, shared)
+        showModelSheet = false
+        showSkillSheet = false
+        showApiKeyDialog = false
+        showWorkspaceDialog = false
+        if (drawerState.isOpen) {
+            drawerState.close()
+        }
+        viewModel.consumeSharedText()
+    }
+
     val listState = rememberLazyListState()
     val messageCount = state.conversation?.messages?.size ?: 0
     val streamingTextLength = state.streaming?.text?.length ?: 0

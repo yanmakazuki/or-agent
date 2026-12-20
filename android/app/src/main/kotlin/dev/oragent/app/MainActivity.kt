@@ -1,11 +1,13 @@
 package dev.oragent.app
 
+import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.viewModels
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -13,29 +15,33 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.viewmodel.compose.viewModel
 import dev.oragent.app.ui.ChatScreen
 import dev.oragent.app.ui.ChatViewModel
 import dev.oragent.app.ui.OpenRouterTheme
 import dev.oragent.app.ui.ThemeMode
+import dev.oragent.app.ui.extractSharedText
 import dev.oragent.app.ui.resolveStrings
 
 class MainActivity : ComponentActivity() {
+    private val chatViewModel: ChatViewModel by viewModels {
+        ChatViewModel.factory(applicationContext)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null) {
+            handleShareIntent(intent)
+        }
         enableEdgeToEdge()
         setContent {
-            val vm: ChatViewModel = viewModel(
-                factory = ChatViewModel.factory(applicationContext),
-            )
-            val state by vm.uiState.collectAsStateWithLifecycle()
+            val state by chatViewModel.uiState.collectAsStateWithLifecycle()
 
             val lifecycleOwner = LocalLifecycleOwner.current
             DisposableEffect(lifecycleOwner) {
                 val observer = LifecycleEventObserver { _, event ->
                     when (event) {
-                        Lifecycle.Event.ON_RESUME -> vm.setAppForeground(true)
-                        Lifecycle.Event.ON_PAUSE -> vm.setAppForeground(false)
+                        Lifecycle.Event.ON_RESUME -> chatViewModel.setAppForeground(true)
+                        Lifecycle.Event.ON_PAUSE -> chatViewModel.setAppForeground(false)
                         else -> Unit
                     }
                 }
@@ -54,8 +60,22 @@ class MainActivity : ComponentActivity() {
             }
 
             OpenRouterTheme(darkTheme = darkTheme) {
-                ChatScreen(viewModel = vm, strings = strings)
+                ChatScreen(viewModel = chatViewModel, strings = strings)
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleShareIntent(intent)
+    }
+
+    private fun handleShareIntent(intent: Intent?) {
+        val shared = extractSharedText(intent, this) ?: return
+        chatViewModel.receiveSharedText(shared)
+        intent?.removeExtra(Intent.EXTRA_TEXT)
+        intent?.removeExtra(Intent.EXTRA_SUBJECT)
+        intent?.action = null
     }
 }

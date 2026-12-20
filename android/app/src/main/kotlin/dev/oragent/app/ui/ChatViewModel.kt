@@ -66,6 +66,7 @@ data class ChatUiState(
     val conversation: ConversationDetail? = null,
     val streaming: StreamingTurnState? = null,
     val errorMessage: String? = null,
+    val pendingSharedText: String? = null,
 ) {
     val isGenerating: Boolean get() = streaming != null
 }
@@ -183,6 +184,25 @@ class ChatViewModel(
 
     fun clearError() {
         _uiState.update { it.copy(errorMessage = null) }
+    }
+
+    fun receiveSharedText(sharedText: String) {
+        val trimmed = sharedText.trim()
+        if (trimmed.isEmpty()) return
+        _uiState.update { state ->
+            val existing = state.pendingSharedText
+            state.copy(
+                pendingSharedText = if (existing.isNullOrBlank()) {
+                    trimmed
+                } else {
+                    mergeIntoPrompt(existing, trimmed)
+                },
+            )
+        }
+    }
+
+    fun consumeSharedText() {
+        _uiState.update { it.copy(pendingSharedText = null) }
     }
 
     fun saveApiKey(apiKey: String): Boolean {
