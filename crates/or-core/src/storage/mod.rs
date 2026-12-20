@@ -7,7 +7,9 @@ use uuid::Uuid;
 
 use crate::domain::conversation::{ConversationSummary, MessageRecord, MessageRole};
 use crate::domain::memory::{MAX_MEMORIES, MemoryItem, validate_memory_input};
-use crate::domain::model::{ModelCapabilities, ModelFilter, ModelSpec, TokenPricing};
+use crate::domain::model::{
+    DEFAULT_MODEL_ID, ModelCapabilities, ModelFilter, ModelSpec, TokenPricing,
+};
 use crate::domain::skill::Skill;
 use crate::domain::tool::WebSearchConfig;
 use crate::error::{CoreError, CoreResult};
@@ -149,7 +151,7 @@ impl Storage {
                 is_pinned: true,
             },
             ModelSpec {
-                id: "anthropic/claude-sonnet-4.5".to_owned(),
+                id: DEFAULT_MODEL_ID.to_owned(),
                 name: "Anthropic: Claude Sonnet 4.5".to_owned(),
                 description: "コーディング・エージェント・ツール実行に強い汎用モデル".to_owned(),
                 context_length: 200_000,

@@ -3,6 +3,9 @@ use serde::{Deserialize, Serialize};
 use crate::domain::skill::Skill;
 use crate::domain::tool::{WebSearchConfig, WebSearchMode};
 
+/// Default OpenRouter model used when a conversation is created without an explicit model.
+pub const DEFAULT_MODEL_ID: &str = "anthropic/claude-sonnet-4.5";
+
 /// Normalized OpenRouter model metadata cached locally for instant filtering.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
 pub struct ModelSpec {

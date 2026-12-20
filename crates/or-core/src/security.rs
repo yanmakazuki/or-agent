@@ -44,6 +44,58 @@ fn is_blocked_ipv4(ip: Ipv4Addr) -> bool {
         || (a == 100 && (64..=127).contains(&b))
 }
 
+/// Returns true when `raw_url` is a well-formed absolute `http`/`https` URL with a host,
+/// no embedded credentials, no control characters, and no interior whitespace.
+pub(crate) fn is_safe_external_url_str(raw_url: &str) -> bool {
+    parse_safe_external_url(raw_url).is_some()
+}
+
+/// Returns true only for `https://accounts.google.com/...` URLs that pass external URL validation.
+pub(crate) fn is_safe_oauth_url_str(raw_url: &str) -> bool {
+    let Some(url) = parse_safe_external_url(raw_url) else {
+        return false;
+    };
+    url.scheme() == "https"
+        && url
+            .host_str()
+            .is_some_and(|host| host.eq_ignore_ascii_case("accounts.google.com"))
+}
+
+fn parse_safe_external_url(raw_url: &str) -> Option<Url> {
+    if raw_url
+        .chars()
+        .any(|ch| (ch as u32) < 0x20 || (ch as u32) == 0x7F)
+    {
+        return None;
+    }
+    let trimmed = raw_url.trim();
+    if trimmed.is_empty() || trimmed.chars().any(char::is_whitespace) {
+        return None;
+    }
+
+    // Require an explicit `scheme://authority` form and reject empty or slash-prefixed authority,
+    // which `url::Url` would otherwise normalize (e.g. `https:///nohost`).
+    let (scheme_part, after_scheme) = trimmed.split_once("://")?;
+    if scheme_part.is_empty() || after_scheme.is_empty() || after_scheme.starts_with('/') {
+        return None;
+    }
+    let authority_end = after_scheme.find(['/', '?', '#']).unwrap_or(after_scheme.len());
+    let authority = &after_scheme[..authority_end];
+    if authority.is_empty() || authority.contains('@') {
+        return None;
+    }
+
+    let url = Url::parse(trimmed).ok()?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return None;
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return None;
+    }
+    url.host_str().filter(|host| !host.is_empty())?;
+    Some(url)
+}
+
 /// Returns true only for `googleapis.com` or a subdomain of `googleapis.com`.
 pub(crate) fn is_google_oauth_allowed_host(host: &str) -> bool {
     let normalized = host.trim().to_ascii_lowercase();
@@ -421,6 +473,75 @@ mod tests {
             static_headers: HashMap::new(),
             auth,
             timeout_ms: 15_000,
+        }
+    }
+
+    #[test]
+    fn safe_external_url_accepts_http_and_https() {
+        for raw in [
+            "https://example.com",
+            "http://example.com",
+            "https://example.com/path/to/page?q=1&b=2#frag",
+            "http://example.com:8080/path?x=y",
+            "HTTPS://Example.COM/Path",
+            "  https://example.com/page  ",
+            "https://openrouter.ai/docs",
+            "http://example.com/path?q=1",
+        ] {
+            assert!(is_safe_external_url_str(raw), "expected {raw:?} to be allowed");
+        }
+    }
+
+    #[test]
+    fn safe_external_url_rejects_dangerous_schemes() {
+        for raw in [
+            "javascript:alert(1)",
+            "intent://scan/#Intent;end",
+            "file:///etc/hosts",
+            "content://com.android.contacts/data",
+            "tel:110",
+            "data:text/html,<script>alert(1)</script>",
+        ] {
+            assert!(!is_safe_external_url_str(raw), "expected {raw:?} to be rejected");
+        }
+    }
+
+    #[test]
+    fn safe_external_url_rejects_malformed_or_spoofed_urls() {
+        for raw in [
+            "https:///nohost",
+            "https://google.com@evil.com",
+            "https://user:pass@example.com",
+            "https://evil.com\n",
+            "https://exa mple.com",
+            "https://example.com\n",
+            "https://example.com\r\n.evil.com",
+            "java\nscript:alert(1)",
+            "",
+            "   ",
+            "not a url",
+        ] {
+            assert!(!is_safe_external_url_str(raw), "expected {raw:?} to be rejected");
+        }
+    }
+
+    #[test]
+    fn safe_oauth_url_accepts_only_google_accounts_https() {
+        for raw in [
+            "https://accounts.google.com/o/oauth2/v2/auth?client_id=1",
+            "HTTPS://ACCOUNTS.GOOGLE.COM/o/oauth2/v2/auth",
+        ] {
+            assert!(is_safe_oauth_url_str(raw), "expected {raw:?} to be allowed");
+        }
+        for raw in [
+            "http://accounts.google.com/o/oauth2/v2/auth?client_id=1",
+            "https://accounts.google.com.evil.com/o/oauth2/v2/auth",
+            "https://evil.com/o/oauth2/v2/auth",
+            "https://accounts.google.com@evil.com/o/oauth2/v2/auth",
+            "javascript:alert(1)",
+            "",
+        ] {
+            assert!(!is_safe_oauth_url_str(raw), "expected {raw:?} to be rejected");
         }
     }
 

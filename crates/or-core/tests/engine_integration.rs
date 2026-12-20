@@ -6,7 +6,7 @@ use std::time::Duration;
 use or_core::domain::conversation::{
     ImageAttachment, MessageRecord, ToolCallStatus, TurnEvent, TurnObserver,
 };
-use or_core::domain::model::{CompatibilityIssue, ToolFallbackPolicy};
+use or_core::domain::model::{CompatibilityIssue, DEFAULT_MODEL_ID, ToolFallbackPolicy};
 use or_core::domain::skill::{SkillSource, parse_skill_markdown, parse_skill_markdown_for_test};
 use or_core::domain::tool::{
     ApprovalDecision, ApprovalPolicy, BuiltinTool, DeviceLocation, LocationProvider,
@@ -107,6 +107,26 @@ impl TurnObserver for RecordingObserver {
 }
 
 #[test]
+fn create_conversation_defaults_to_default_model_id() {
+    let engine = OrEngine::new(
+        EngineConfig::in_memory(),
+        MemorySecretStore::with_openrouter_key(Some("sk-or-test")),
+        None,
+    )
+    .expect("engine init");
+
+    let conv = engine
+        .create_conversation(None, vec![])
+        .expect("create conversation");
+    assert_eq!(conv.model_id, DEFAULT_MODEL_ID);
+
+    let blank = engine
+        .create_conversation(Some("   ".into()), vec![])
+        .expect("create conversation with blank model");
+    assert_eq!(blank.model_id, DEFAULT_MODEL_ID);
+}
+
+#[test]
 fn invalid_api_key_is_rejected_at_boundary() {
     let engine = OrEngine::new(
         EngineConfig::in_memory(),
@@ -121,7 +141,7 @@ fn invalid_api_key_is_rejected_at_boundary() {
     ));
 
     let conv = engine
-        .create_conversation("google/gemini-2.5-flash".into(), vec![])
+        .create_conversation(Some("google/gemini-2.5-flash".into()), vec![])
         .expect("create conversation");
     match engine.start_turn(conv.id, "hi".into(), vec![], Arc::new(NoopObserver)) {
         Err(CoreError::InvalidApiKey) => {}
@@ -203,7 +223,7 @@ fn bundled_skills_and_templates_parse_cleanly() {
 
     let conv = engine
         .create_conversation(
-            "deepseek/deepseek-r1".into(),
+            Some("deepseek/deepseek-r1".into()),
             vec!["web-research".into()],
         )
         .expect("create conversation");
@@ -252,7 +272,7 @@ fn removed_preset_skills_are_purged_on_startup() {
         .unwrap();
     let legacy_conv = engine1
         .create_conversation(
-            "anthropic/claude-sonnet-4.5".into(),
+            Some("anthropic/claude-sonnet-4.5".into()),
             vec!["google-calendar-android".into()],
         )
         .unwrap();
@@ -288,7 +308,7 @@ fn reject_turn_policy_is_validated_synchronously() {
     .unwrap();
     let conv = engine
         .create_conversation(
-            "deepseek/deepseek-r1".into(),
+            Some("deepseek/deepseek-r1".into()),
             vec!["web-research".into()],
         )
         .unwrap();
@@ -413,7 +433,7 @@ fn chat_driven_skill_install_and_immediate_authenticated_tool_use_in_same_turn()
         .unwrap();
 
     let conv = engine
-        .create_conversation("anthropic/claude-sonnet-4.5".into(), vec![])
+        .create_conversation(Some("anthropic/claude-sonnet-4.5".into()), vec![])
         .unwrap();
 
     let (approval_tx, approval_rx) = std::sync::mpsc::channel::<ToolApprovalRequest>();
@@ -765,7 +785,7 @@ fn sse_trailing_line_without_newline_is_flushed() {
     )
     .unwrap();
     let conv = engine
-        .create_conversation("anthropic/claude-sonnet-4.5".into(), vec![])
+        .create_conversation(Some("anthropic/claude-sonnet-4.5".into()), vec![])
         .unwrap();
     let (done_tx, done_rx) = std::sync::mpsc::channel();
     let observer = Arc::new(RecordingObserver {
@@ -836,7 +856,7 @@ fn multi_round_text_accumulates_and_matches_persisted_message() {
     )
     .unwrap();
     let conv = engine
-        .create_conversation("anthropic/claude-sonnet-4.5".into(), vec![])
+        .create_conversation(Some("anthropic/claude-sonnet-4.5".into()), vec![])
         .unwrap();
     let (done_tx, done_rx) = std::sync::mpsc::channel();
     let observer = Arc::new(RecordingObserver {
@@ -892,7 +912,7 @@ fn user_message_is_persisted_synchronously_after_start_turn() {
     )
     .unwrap();
     let conv = engine
-        .create_conversation("anthropic/claude-sonnet-4.5".into(), vec![])
+        .create_conversation(Some("anthropic/claude-sonnet-4.5".into()), vec![])
         .unwrap();
     let (done_tx, done_rx) = std::sync::mpsc::channel();
     let observer = Arc::new(DoneObserver {
@@ -1136,7 +1156,7 @@ fn chat_skill_install_cannot_overwrite_bundled_skill() {
     )
     .unwrap();
     let conv = engine
-        .create_conversation("anthropic/claude-sonnet-4.5".into(), vec![])
+        .create_conversation(Some("anthropic/claude-sonnet-4.5".into()), vec![])
         .unwrap();
     let (done_tx, done_rx) = std::sync::mpsc::channel();
     let observer = Arc::new(DoneObserver {
@@ -1297,7 +1317,7 @@ fn openrouter_web_search_includes_x_search_only_when_enabled() {
     )
     .unwrap();
     let conv = engine
-        .create_conversation("x-ai/grok-4".into(), vec![])
+        .create_conversation(Some("x-ai/grok-4".into()), vec![])
         .unwrap();
 
     for enable_x_search in [true, false] {
@@ -1422,7 +1442,7 @@ fn memory_saved_in_one_conversation_is_injected_into_new_conversation_system_pro
         .unwrap();
 
         let conv_a = engine
-            .create_conversation("anthropic/claude-sonnet-4.5".into(), vec![])
+            .create_conversation(Some("anthropic/claude-sonnet-4.5".into()), vec![])
             .unwrap();
         let (done_tx, done_rx) = std::sync::mpsc::channel();
         let observer = Arc::new(MemoryEventObserver {
@@ -1483,7 +1503,7 @@ fn memory_saved_in_one_conversation_is_injected_into_new_conversation_system_pro
     );
 
     let conv_b = engine
-        .create_conversation("anthropic/claude-sonnet-4.5".into(), vec![])
+        .create_conversation(Some("anthropic/claude-sonnet-4.5".into()), vec![])
         .unwrap();
     assert_ne!(conv_b.id, conv_a_id);
 
@@ -1612,7 +1632,7 @@ fn android_location_skill_prompts_for_approval_and_returns_coordinates() {
     )
     .unwrap();
     let conv = engine
-        .create_conversation("anthropic/claude-sonnet-4.5".into(), vec![])
+        .create_conversation(Some("anthropic/claude-sonnet-4.5".into()), vec![])
         .unwrap();
     engine
         .set_skill_enabled(conv.id.clone(), "android-location".into(), true)
@@ -1760,7 +1780,7 @@ fn multimodal_image_turn_sends_data_url_and_persists_attachment() {
     )
     .unwrap();
     let conv = engine
-        .create_conversation("anthropic/claude-sonnet-4.5".into(), vec![])
+        .create_conversation(Some("anthropic/claude-sonnet-4.5".into()), vec![])
         .unwrap();
 
     let png_base64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
@@ -1856,7 +1876,7 @@ fn switching_from_vision_to_text_only_model_omits_historical_image_parts() {
     )
     .unwrap();
     let conv = engine
-        .create_conversation("anthropic/claude-sonnet-4.5".into(), vec![])
+        .create_conversation(Some("anthropic/claude-sonnet-4.5".into()), vec![])
         .unwrap();
 
     let png_base64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
@@ -1952,7 +1972,7 @@ fn image_turn_rejects_non_vision_model_and_invalid_mime() {
 
     // Non-vision model rejects images before persisting any message.
     let non_vision = engine
-        .create_conversation("deepseek/deepseek-r1".into(), vec![])
+        .create_conversation(Some("deepseek/deepseek-r1".into()), vec![])
         .unwrap();
     match engine.start_turn(
         non_vision.id.clone(),
@@ -1972,7 +1992,7 @@ fn image_turn_rejects_non_vision_model_and_invalid_mime() {
     assert!(detail.messages.is_empty());
 
     let vision = engine
-        .create_conversation("anthropic/claude-sonnet-4.5".into(), vec![])
+        .create_conversation(Some("anthropic/claude-sonnet-4.5".into()), vec![])
         .unwrap();
 
     // Invalid MIME type.

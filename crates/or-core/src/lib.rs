@@ -24,7 +24,8 @@ use crate::domain::conversation::{
 };
 use crate::domain::memory::MemoryItem;
 use crate::domain::model::{
-    CompatibilityIssue, ModelFilter, ModelSpec, ToolFallbackPolicy, check_compatibility,
+    CompatibilityIssue, DEFAULT_MODEL_ID, ModelFilter, ModelSpec, ToolFallbackPolicy,
+    check_compatibility,
 };
 use crate::domain::skill::{
     REMOVED_SKILL_IDS, Skill, SkillSource, SkillSummary, SkillTemplateInfo,
@@ -42,6 +43,18 @@ uniffi::setup_scaffolding!();
 
 const DEFAULT_OPENROUTER_BASE_URL: &str = "https://openrouter.ai/api/v1";
 pub const SECRET_KEY_OPENROUTER_API: &str = "openrouter_api_key";
+
+/// Returns true when a URL is safe to open in an external browser or Custom Tab.
+#[uniffi::export]
+pub fn is_safe_external_url(url: String) -> bool {
+    crate::security::is_safe_external_url_str(&url)
+}
+
+/// Returns true when a URL is a safe HTTPS Google Accounts OAuth endpoint.
+#[uniffi::export(name = "is_safe_o_auth_url")]
+pub fn is_safe_oauth_url(url: String) -> bool {
+    crate::security::is_safe_oauth_url_str(&url)
+}
 
 /// Configuration passed once from Android Application / ViewModel when constructing `OrEngine`.
 #[derive(Debug, Clone, uniffi::Record)]
@@ -300,9 +313,12 @@ impl OrEngine {
 
     pub fn create_conversation(
         &self,
-        model_id: String,
+        model_id: Option<String>,
         active_skill_ids: Vec<String>,
     ) -> CoreResult<ConversationDetail> {
+        let model_id = model_id
+            .filter(|id| !id.trim().is_empty())
+            .unwrap_or_else(|| DEFAULT_MODEL_ID.to_owned());
         let summary = self.storage.create_conversation(
             &model_id,
             &active_skill_ids,
