@@ -66,9 +66,7 @@ fun MessageItem(message: MessageRecord, strings: AppStrings) {
                     ReasoningBlock(reasoning = message.reasoning.orEmpty(), strings = strings)
                 }
                 if (message.toolCalls.isNotEmpty()) {
-                    message.toolCalls.forEach { tc ->
-                        ToolCallCard(tc, strings)
-                    }
+                    ToolCallsBlock(toolCalls = message.toolCalls, strings = strings)
                 }
                 if (message.images.isNotEmpty()) {
                     Row(
@@ -144,8 +142,8 @@ fun StreamingAssistantItem(
             if (reasoning.isNotBlank()) {
                 ReasoningBlock(reasoning = reasoning, strings = strings, initiallyExpanded = true)
             }
-            toolCalls.forEach { tc ->
-                ToolCallCard(tc, strings)
+            if (toolCalls.isNotEmpty()) {
+                ToolCallsBlock(toolCalls = toolCalls, strings = strings)
             }
             if (text.isNotBlank()) {
                 MarkdownText(markdown = text)
@@ -189,6 +187,44 @@ private fun ReasoningBlock(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ToolCallsBlock(
+    toolCalls: List<ToolCallRecord>,
+    strings: AppStrings,
+    initiallyExpanded: Boolean = false,
+) {
+    var expanded by remember { mutableStateOf(initiallyExpanded) }
+    Surface(
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.7f),
+        shape = MaterialTheme.shapes.small,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { expanded = !expanded },
+    ) {
+        Column(
+            modifier = Modifier.padding(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text(
+                text = if (expanded) {
+                    strings.toolsExpanded(toolCalls.size)
+                } else {
+                    strings.toolsCollapsed(toolCalls.size)
+                },
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (expanded) {
+                toolCalls.forEach { tc ->
+                    ToolCallCard(tc, strings)
+                }
             }
         }
     }

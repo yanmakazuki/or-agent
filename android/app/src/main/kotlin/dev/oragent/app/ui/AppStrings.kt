@@ -67,6 +67,8 @@ interface AppStrings {
     val generatingResponse: String
     val reasoningExpanded: String
     val reasoningCollapsed: String
+    fun toolsExpanded(count: Int): String
+    fun toolsCollapsed(count: Int): String
     val toolStatusRunning: String
     val toolStatusAwaitingApproval: String
     val toolStatusSucceeded: String
@@ -232,6 +234,8 @@ object JapaneseStrings : AppStrings {
     override val generatingResponse = "応答を生成中…"
     override val reasoningExpanded = "▼ 思考過程 (Reasoning)"
     override val reasoningCollapsed = "▶ 思考過程を表示"
+    override fun toolsExpanded(count: Int) = "▼ スキル・ツール実行 ($count)"
+    override fun toolsCollapsed(count: Int) = "▶ スキル・ツール実行 ($count)"
     override val toolStatusRunning = "実行中…"
     override val toolStatusAwaitingApproval = "承認待ち"
     override val toolStatusSucceeded = "完了"
@@ -420,6 +424,8 @@ object EnglishStrings : AppStrings {
     override val generatingResponse = "Generating response…"
     override val reasoningExpanded = "▼ Reasoning"
     override val reasoningCollapsed = "▶ Show reasoning"
+    override fun toolsExpanded(count: Int) = "▼ Skill / tool calls ($count)"
+    override fun toolsCollapsed(count: Int) = "▶ Skill / tool calls ($count)"
     override val toolStatusRunning = "Running…"
     override val toolStatusAwaitingApproval = "Awaiting approval"
     override val toolStatusSucceeded = "Done"
