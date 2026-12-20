@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use or_core::domain::conversation::{
-    MessageRecord, ToolCallStatus, TurnEvent, TurnObserver,
+    ImageAttachment, MessageRecord, ToolCallStatus, TurnEvent, TurnObserver,
 };
 use or_core::domain::model::{CompatibilityIssue, ToolFallbackPolicy};
 use or_core::domain::skill::{SkillSource, parse_skill_markdown, parse_skill_markdown_for_test};
@@ -123,7 +123,7 @@ fn invalid_api_key_is_rejected_at_boundary() {
     let conv = engine
         .create_conversation("google/gemini-2.5-flash".into(), vec![])
         .expect("create conversation");
-    match engine.start_turn(conv.id, "hi".into(), Arc::new(NoopObserver)) {
+    match engine.start_turn(conv.id, "hi".into(), vec![], Arc::new(NoopObserver)) {
         Err(CoreError::InvalidApiKey) => {}
         other => panic!("expected InvalidApiKey, got ok={}", other.is_ok()),
     }
@@ -292,7 +292,7 @@ fn reject_turn_policy_is_validated_synchronously() {
             vec!["web-research".into()],
         )
         .unwrap();
-    match engine.start_turn(conv.id.clone(), "hi".into(), Arc::new(NoopObserver)) {
+    match engine.start_turn(conv.id.clone(), "hi".into(), vec![], Arc::new(NoopObserver)) {
         Err(CoreError::IncompatibleSkillTools { skill_id, .. }) => {
             assert_eq!(skill_id, "web-research");
         }
@@ -449,6 +449,7 @@ fn chat_driven_skill_install_and_immediate_authenticated_tool_use_in_same_turn()
         .start_turn(
             conv.id.clone(),
             "Googleカレンダーのスキルをインストールして今日の予定を教えて".into(),
+            vec![],
             obs,
         )
         .unwrap();
@@ -773,7 +774,7 @@ fn sse_trailing_line_without_newline_is_flushed() {
         completed: Mutex::new(None),
     });
     engine
-        .start_turn(conv.id.clone(), "hello".into(), observer.clone())
+        .start_turn(conv.id.clone(), "hello".into(), vec![], observer.clone())
         .unwrap();
     done_rx
         .recv_timeout(Duration::from_secs(5))
@@ -844,7 +845,7 @@ fn multi_round_text_accumulates_and_matches_persisted_message() {
         completed: Mutex::new(None),
     });
     engine
-        .start_turn(conv.id.clone(), "multi round".into(), observer.clone())
+        .start_turn(conv.id.clone(), "multi round".into(), vec![], observer.clone())
         .unwrap();
     done_rx
         .recv_timeout(Duration::from_secs(5))
@@ -898,7 +899,7 @@ fn user_message_is_persisted_synchronously_after_start_turn() {
         done: Mutex::new(Some(done_tx)),
     });
     let active = engine
-        .start_turn(conv.id.clone(), "persist me now".into(), observer)
+        .start_turn(conv.id.clone(), "persist me now".into(), vec![], observer)
         .unwrap();
 
     let detail = engine.get_conversation(conv.id).unwrap();
@@ -1145,6 +1146,7 @@ fn chat_skill_install_cannot_overwrite_bundled_skill() {
         .start_turn(
             conv.id.clone(),
             "overwrite the bundled skill".into(),
+            vec![],
             observer,
         )
         .unwrap();
@@ -1315,7 +1317,7 @@ fn openrouter_web_search_includes_x_search_only_when_enabled() {
             done: Mutex::new(Some(done_tx)),
         });
         engine
-            .start_turn(conv.id.clone(), "latest posts".into(), observer)
+            .start_turn(conv.id.clone(), "latest posts".into(), vec![], observer)
             .unwrap();
         done_rx
             .recv_timeout(Duration::from_secs(5))
@@ -1431,6 +1433,7 @@ fn memory_saved_in_one_conversation_is_injected_into_new_conversation_system_pro
             .start_turn(
                 conv_a.id.clone(),
                 "Remember that I like concise bullet points.".into(),
+                vec![],
                 observer,
             )
             .unwrap();
@@ -1492,6 +1495,7 @@ fn memory_saved_in_one_conversation_is_injected_into_new_conversation_system_pro
         .start_turn(
             conv_b.id.clone(),
             "What should I cook tonight?".into(),
+            vec![],
             observer,
         )
         .unwrap();
@@ -1646,6 +1650,7 @@ fn android_location_skill_prompts_for_approval_and_returns_coordinates() {
         .start_turn(
             conv.id.clone(),
             "今の場所の天気を教えて".into(),
+            vec![],
             observer,
         )
         .unwrap();
@@ -1713,6 +1718,195 @@ fn custom_skill_cannot_mark_current_location_always_allow() {
     let allowed = skill_md.replace("approval: AlwaysAllow", "approval: ConfirmEachTime");
     let parsed = parse_skill_markdown(&allowed, SkillSource::UserCreated).unwrap();
     assert_eq!(parsed.tools[0].approval, ApprovalPolicy::ConfirmEachTime);
+}
+
+#[test]
+fn multimodal_image_turn_sends_data_url_and_persists_attachment() {
+    let rt = Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+
+    let (addr, captured) = rt.block_on(async {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let captured: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let captured_clone = Arc::clone(&captured);
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let body = read_http_request_body(&mut socket).await;
+            captured_clone.lock().unwrap().push(body);
+            let chunk = serde_json::json!({
+                "choices": [{ "delta": { "content": "It is a tiny image." } }]
+            });
+            let sse_body = format!("data: {chunk}\n\ndata: [DONE]\n\n");
+            let http_resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                sse_body.len(),
+                sse_body
+            );
+            socket.write_all(http_resp.as_bytes()).await.unwrap();
+        });
+        (addr, captured)
+    });
+
+    let mut cfg = EngineConfig::in_memory();
+    cfg.base_url = Some(format!("http://{addr}"));
+    let engine = OrEngine::new(
+        cfg,
+        MemorySecretStore::with_openrouter_key(Some("sk-or-test")),
+        None,
+    )
+    .unwrap();
+    let conv = engine
+        .create_conversation("anthropic/claude-sonnet-4.5".into(), vec![])
+        .unwrap();
+
+    let png_base64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    let attachment = ImageAttachment {
+        mime_type: " IMAGE/PNG ".into(),
+        data_base64: format!("\n{png_base64}\n"),
+    };
+
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    let observer = Arc::new(DoneObserver {
+        done: Mutex::new(Some(done_tx)),
+    });
+    engine
+        .start_turn(
+            conv.id.clone(),
+            "What is in this image?".into(),
+            vec![attachment],
+            observer,
+        )
+        .unwrap();
+    done_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("turn should complete");
+
+    let bodies = captured.lock().unwrap();
+    assert_eq!(bodies.len(), 1);
+    let request: serde_json::Value = serde_json::from_str(&bodies[0]).unwrap();
+    let user_message = &request["messages"][1];
+    assert_eq!(user_message["role"], "user");
+    let parts = user_message["content"].as_array().expect("multimodal parts");
+    assert!(
+        parts
+            .iter()
+            .any(|part| part["type"] == "text" && part["text"] == "What is in this image?")
+    );
+    let data_url = format!("data:image/png;base64,{png_base64}");
+    assert!(parts.iter().any(|part| {
+        part["type"] == "image_url" && part["image_url"]["url"].as_str() == Some(&data_url)
+    }));
+    assert!(bodies[0].contains("\"type\":\"image_url\""));
+    assert!(bodies[0].contains(&data_url));
+
+    let detail = engine.get_conversation(conv.id).unwrap();
+    assert_eq!(detail.messages[0].images.len(), 1);
+    assert_eq!(detail.messages[0].images[0].mime_type, "image/png");
+    assert_eq!(detail.messages[0].images[0].data_base64, png_base64);
+}
+
+#[test]
+fn image_turn_rejects_non_vision_model_and_invalid_mime() {
+    let engine = OrEngine::new(
+        EngineConfig::in_memory(),
+        MemorySecretStore::with_openrouter_key(Some("sk-or-test")),
+        None,
+    )
+    .unwrap();
+
+    let png_base64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    let valid_image = || ImageAttachment {
+        mime_type: "image/png".into(),
+        data_base64: png_base64.into(),
+    };
+
+    // Non-vision model rejects images before persisting any message.
+    let non_vision = engine
+        .create_conversation("deepseek/deepseek-r1".into(), vec![])
+        .unwrap();
+    match engine.start_turn(
+        non_vision.id.clone(),
+        "look at this".into(),
+        vec![valid_image()],
+        Arc::new(NoopObserver),
+    ) {
+        Err(CoreError::ModelLacksVisionSupport { model_id }) => {
+            assert_eq!(model_id, "deepseek/deepseek-r1");
+        }
+        other => panic!(
+            "expected ModelLacksVisionSupport, got ok={}",
+            other.is_ok()
+        ),
+    }
+    let detail = engine.get_conversation(non_vision.id).unwrap();
+    assert!(detail.messages.is_empty());
+
+    let vision = engine
+        .create_conversation("anthropic/claude-sonnet-4.5".into(), vec![])
+        .unwrap();
+
+    // Invalid MIME type.
+    match engine.start_turn(
+        vision.id.clone(),
+        "svg".into(),
+        vec![ImageAttachment {
+            mime_type: "image/svg+xml".into(),
+            data_base64: png_base64.into(),
+        }],
+        Arc::new(NoopObserver),
+    ) {
+        Err(CoreError::InvalidImage { .. }) => {}
+        other => panic!("expected InvalidImage for MIME, got ok={}", other.is_ok()),
+    }
+
+    // Too many images.
+    match engine.start_turn(
+        vision.id.clone(),
+        "five images".into(),
+        vec![valid_image(); 5],
+        Arc::new(NoopObserver),
+    ) {
+        Err(CoreError::InvalidImage { .. }) => {}
+        other => panic!(
+            "expected InvalidImage for count, got ok={}",
+            other.is_ok()
+        ),
+    }
+
+    // Invalid base64 payload.
+    match engine.start_turn(
+        vision.id.clone(),
+        "bad data".into(),
+        vec![ImageAttachment {
+            mime_type: "image/png".into(),
+            data_base64: "not base64!!!".into(),
+        }],
+        Arc::new(NoopObserver),
+    ) {
+        Err(CoreError::InvalidImage { .. }) => {}
+        other => panic!(
+            "expected InvalidImage for base64, got ok={}",
+            other.is_ok()
+        ),
+    }
+
+    // Empty text with no images is rejected.
+    match engine.start_turn(
+        vision.id.clone(),
+        "   ".into(),
+        vec![],
+        Arc::new(NoopObserver),
+    ) {
+        Err(CoreError::InvalidImage { .. }) => {}
+        other => panic!("expected InvalidImage for empty turn, got ok={}", other.is_ok()),
+    }
+
+    let detail = engine.get_conversation(vision.id).unwrap();
+    assert!(detail.messages.is_empty());
 }
 
 async fn read_http_request_body(socket: &mut tokio::net::TcpStream) -> String {

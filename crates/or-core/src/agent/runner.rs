@@ -209,6 +209,7 @@ pub(crate) async fn run_agent_turn(mut ctx: TurnContext) {
                 id: Uuid::new_v4().to_string(),
                 role: MessageRole::Assistant,
                 content: cumulative_content,
+                images: Vec::new(),
                 reasoning: if cumulative_reasoning.is_empty() {
                     None
                 } else {

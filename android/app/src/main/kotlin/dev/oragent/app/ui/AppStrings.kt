@@ -11,6 +11,7 @@ enum class ThemeMode { LIGHT, DARK }
 interface AppStrings {
     val isEnglish: Boolean
     val untitledChat: String
+    val imageChatTitle: String
 
     // Drawer & top bar
     val newChat: String
@@ -54,6 +55,10 @@ interface AppStrings {
     fun webSearchXSearchToggle(enabled: Boolean): String
     fun skillsActive(count: Int): String
     val selectSkills: String
+    val attachImage: String
+    val removeImageDesc: String
+    val imageLimitReached: String
+    val imageLoadFailed: String
     val messagePlaceholder: String
     val send: String
     val stop: String
@@ -152,6 +157,8 @@ interface AppStrings {
     fun errInvalidMemory(reason: String): String
     fun errMemoryNotFound(idOrKey: String): String
     fun errIncompatibleSkillTools(modelId: String, skillId: String): String
+    fun errModelLacksVisionSupport(modelId: String): String
+    fun errInvalidImage(reason: String): String
     fun errMaxToolRounds(maxRounds: Int): String
     fun errApi(status: Int, detail: String): String
     fun errNetwork(reason: String): String
@@ -166,6 +173,7 @@ interface AppStrings {
 object JapaneseStrings : AppStrings {
     override val isEnglish = false
     override val untitledChat = "新しいチャット"
+    override val imageChatTitle = "画像チャット"
 
     override val newChat = "＋ 新規"
     override val delete = "削除"
@@ -213,6 +221,10 @@ object JapaneseStrings : AppStrings {
         if (enabled) "✓ X検索を含む (Grok向け)" else "X検索を含む (Grok向け)"
     override fun skillsActive(count: Int) = "スキル ($count) 有効"
     override val selectSkills = "スキルを選択"
+    override val attachImage = "＋ 画像"
+    override val removeImageDesc = "画像を削除"
+    override val imageLimitReached = "画像は1回あたり最大4枚まで添付できます。"
+    override val imageLoadFailed = "画像を読み込めませんでした。"
     override val messagePlaceholder = "メッセージを入力…"
     override val send = "送信"
     override val stop = "停止"
@@ -330,6 +342,9 @@ tools:
     override fun errMemoryNotFound(idOrKey: String) = "メモリが見つかりません: $idOrKey"
     override fun errIncompatibleSkillTools(modelId: String, skillId: String) =
         "モデル「$modelId」はスキル「$skillId」のツール呼び出しに対応していません。"
+    override fun errModelLacksVisionSupport(modelId: String) =
+        "モデル「$modelId」は画像入力 (Vision) に対応していません。画像対応モデルに切り替えてください。"
+    override fun errInvalidImage(reason: String) = "画像を処理できませんでした: $reason"
     override fun errMaxToolRounds(maxRounds: Int) =
         "ツール呼び出しの上限回数 ($maxRounds 回) に達したため中断しました。"
     override fun errApi(status: Int, detail: String) = "OpenRouter APIエラー (HTTP $status): $detail"
@@ -346,6 +361,7 @@ tools:
 object EnglishStrings : AppStrings {
     override val isEnglish = true
     override val untitledChat = "New Chat"
+    override val imageChatTitle = "Image Chat"
 
     override val newChat = "＋ New"
     override val delete = "Delete"
@@ -393,6 +409,10 @@ object EnglishStrings : AppStrings {
         if (enabled) "✓ Include X search (Grok)" else "Include X search (Grok)"
     override fun skillsActive(count: Int) = "Skills ($count) active"
     override val selectSkills = "Select skills"
+    override val attachImage = "＋ Image"
+    override val removeImageDesc = "Remove image"
+    override val imageLimitReached = "You can attach up to 4 images per message."
+    override val imageLoadFailed = "Failed to load the selected image."
     override val messagePlaceholder = "Type a message…"
     override val send = "Send"
     override val stop = "Stop"
@@ -510,6 +530,9 @@ State the conclusion first in three lines, then list the source URLs.
     override fun errMemoryNotFound(idOrKey: String) = "Memory not found: $idOrKey"
     override fun errIncompatibleSkillTools(modelId: String, skillId: String) =
         "Model \"$modelId\" does not support tool calling required by skill \"$skillId\"."
+    override fun errModelLacksVisionSupport(modelId: String) =
+        "Model \"$modelId\" does not support image input (vision). Switch to a vision-capable model."
+    override fun errInvalidImage(reason: String) = "Invalid image: $reason"
     override fun errMaxToolRounds(maxRounds: Int) =
         "Stopped because the tool call limit ($maxRounds rounds) was reached."
     override fun errApi(status: Int, detail: String) = "OpenRouter API error (HTTP $status): $detail"

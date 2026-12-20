@@ -21,6 +21,7 @@ import dev.oragent.app.ui.ChatScreen
 import dev.oragent.app.ui.ChatViewModel
 import dev.oragent.app.ui.OpenRouterTheme
 import dev.oragent.app.ui.ThemeMode
+import dev.oragent.app.ui.extractSharedImageUris
 import dev.oragent.app.ui.extractSharedText
 import dev.oragent.app.ui.resolveStrings
 
@@ -95,10 +96,20 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleShareIntent(intent: Intent?) {
-        val shared = extractSharedText(intent, this) ?: return
-        chatViewModel.receiveSharedText(shared)
-        intent?.removeExtra(Intent.EXTRA_TEXT)
-        intent?.removeExtra(Intent.EXTRA_SUBJECT)
-        intent?.action = null
+        if (intent == null) return
+        val sharedText = extractSharedText(intent, this)
+        val sharedImages = extractSharedImageUris(intent)
+        if (sharedText != null) {
+            chatViewModel.receiveSharedText(sharedText)
+        }
+        if (sharedImages.isNotEmpty()) {
+            // Read immediately while the temporary FLAG_GRANT_READ_URI_PERMISSION grant is still valid.
+            chatViewModel.attachImageUris(sharedImages, this, fromShareIntent = true)
+        }
+        if (sharedText == null && sharedImages.isEmpty()) return
+        intent.removeExtra(Intent.EXTRA_TEXT)
+        intent.removeExtra(Intent.EXTRA_SUBJECT)
+        // Do not clear clipData synchronously before the async read starts; action = null prevents re-triggering.
+        intent.action = null
     }
 }

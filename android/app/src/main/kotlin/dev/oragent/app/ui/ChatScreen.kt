@@ -1,5 +1,8 @@
 package dev.oragent.app.ui
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -49,6 +52,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -77,9 +81,18 @@ fun ChatScreen(viewModel: ChatViewModel, strings: AppStrings) {
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     val uriHandler = LocalUriHandler.current
+    val context = LocalContext.current
 
     var activeOverlay by remember { mutableStateOf<ChatOverlay?>(null) }
     var inputPrompt by rememberSaveable { mutableStateOf("") }
+
+    val imagePickerLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickMultipleVisualMedia(MAX_ATTACHED_IMAGES)
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            viewModel.attachImageUris(uris, context)
+        }
+    }
 
     LaunchedEffect(state.pendingSharedText) {
         val shared = state.pendingSharedText ?: return@LaunchedEffect
@@ -89,6 +102,15 @@ fun ChatScreen(viewModel: ChatViewModel, strings: AppStrings) {
             drawerState.close()
         }
         viewModel.consumeSharedText()
+    }
+
+    LaunchedEffect(state.shareEventSeq) {
+        if (state.shareEventSeq > 0L) {
+            activeOverlay = null
+            if (drawerState.isOpen) {
+                drawerState.close()
+            }
+        }
     }
 
     val listState = rememberLazyListState()
@@ -176,9 +198,18 @@ fun ChatScreen(viewModel: ChatViewModel, strings: AppStrings) {
                     isGenerating = state.isGenerating,
                     activeSkillCount = state.conversation?.activeSkillIds?.size ?: 0,
                     webSearch = state.conversation?.webSearch ?: defaultWebSearchConfig(),
+                    pendingImages = state.pendingImages,
                     strings = strings,
                     onUpdateWebSearch = viewModel::updateWebSearch,
                     onOpenSkills = { activeOverlay = ChatOverlay.SKILLS },
+                    onPickImages = {
+                        if (!state.isGenerating && state.pendingImages.size < MAX_ATTACHED_IMAGES) {
+                            imagePickerLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        }
+                    },
+                    onRemoveImage = viewModel::removePendingImage,
                     onSend = {
                         val toSend = inputPrompt
                         inputPrompt = ""

@@ -56,7 +56,12 @@ fun resolveStrings(language: AppLanguage): AppStrings {
 }
 
 const val RUST_DEFAULT_CONVERSATION_TITLE = "新しいチャット"
+const val RUST_IMAGE_CHAT_TITLE = "画像チャット"
 
 fun displayConversationTitle(rawTitle: String, strings: AppStrings): String {
-    return if (rawTitle == RUST_DEFAULT_CONVERSATION_TITLE) strings.untitledChat else rawTitle
+    return when (rawTitle) {
+        RUST_DEFAULT_CONVERSATION_TITLE -> strings.untitledChat
+        RUST_IMAGE_CHAT_TITLE -> strings.imageChatTitle
+        else -> rawTitle
+    }
 }

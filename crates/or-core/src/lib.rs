@@ -19,7 +19,8 @@ use uuid::Uuid;
 use crate::agent::executor::ToolDispatcher;
 use crate::agent::runner::{PendingApprovals, TurnContext, run_agent_turn};
 use crate::domain::conversation::{
-    ConversationDetail, ConversationSummary, MessageRecord, MessageRole, TurnObserver,
+    ConversationDetail, ConversationSummary, ImageAttachment, MessageRecord, MessageRole,
+    TurnObserver, validate_image_attachments,
 };
 use crate::domain::memory::MemoryItem;
 use crate::domain::model::{ModelFilter, ModelSpec, ToolFallbackPolicy, check_compatibility};
@@ -379,6 +380,7 @@ impl OrEngine {
         &self,
         conversation_id: String,
         user_prompt: String,
+        images: Vec<ImageAttachment>,
         observer: Arc<dyn TurnObserver>,
     ) -> CoreResult<Arc<ActiveTurn>> {
         let api_key = self
@@ -390,6 +392,18 @@ impl OrEngine {
             .storage
             .get_model(&meta.model_id)?
             .unwrap_or_else(|| fallback_unknown_model(&meta.model_id));
+
+        let validated_images = validate_image_attachments(&images)?;
+        if user_prompt.trim().is_empty() && validated_images.is_empty() {
+            return Err(CoreError::InvalidImage {
+                reason: "Message text or at least one image is required".to_owned(),
+            });
+        }
+        if !validated_images.is_empty() && !model.capabilities.supports_vision {
+            return Err(CoreError::ModelLacksVisionSupport {
+                model_id: model.id.clone(),
+            });
+        }
 
         let initial_skills = self.storage.get_skills_by_ids(&meta.active_skill_ids)?;
         if !model.capabilities.supports_tools
@@ -417,6 +431,7 @@ impl OrEngine {
             id: Uuid::new_v4().to_string(),
             role: MessageRole::User,
             content: user_prompt.clone(),
+            images: validated_images.clone(),
             reasoning: None,
             tool_calls: Vec::new(),
             tool_call_id: None,
@@ -430,7 +445,10 @@ impl OrEngine {
             .iter()
             .filter_map(ChatTurnMessage::from_record)
             .collect();
-        working_history.push(ChatTurnMessage::User(user_prompt));
+        working_history.push(ChatTurnMessage::User {
+            content: user_prompt,
+            images: validated_images,
+        });
 
         let cancel = CancellationToken::new();
         let approvals: Arc<PendingApprovals> = Arc::new(Mutex::new(HashMap::new()));

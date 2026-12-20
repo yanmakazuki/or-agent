@@ -6,7 +6,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
-use crate::domain::conversation::{MessageRecord, MessageRole, TurnUsage, UrlCitation};
+use crate::domain::conversation::{
+    ImageAttachment, MessageRecord, MessageRole, TurnUsage, UrlCitation,
+};
 use crate::domain::model::{ModelCapabilities, ModelSpec, TokenPricing};
 use crate::domain::tool::WebSearchEngine;
 use crate::error::{CoreError, CoreResult, format_reqwest_error};
@@ -23,7 +25,10 @@ pub(crate) struct OpenRouterClient {
 /// Working protocol message used within an active multi-step tool loop.
 #[derive(Debug, Clone)]
 pub(crate) enum ChatTurnMessage {
-    User(String),
+    User {
+        content: String,
+        images: Vec<ImageAttachment>,
+    },
     Assistant {
         content: String,
         tool_calls: Vec<AssembledToolCall>,
@@ -37,7 +42,10 @@ pub(crate) enum ChatTurnMessage {
 impl ChatTurnMessage {
     pub(crate) fn from_record(record: &MessageRecord) -> Option<Self> {
         match record.role {
-            MessageRole::User => Some(Self::User(record.content.clone())),
+            MessageRole::User => Some(Self::User {
+                content: record.content.clone(),
+                images: record.images.clone(),
+            }),
             MessageRole::Assistant => Some(Self::Assistant {
                 content: record.content.clone(),
                 tool_calls: Vec::new(),
@@ -48,10 +56,28 @@ impl ChatTurnMessage {
 
     fn to_wire_json(&self) -> Value {
         match self {
-            Self::User(content) => json!({
-                "role": "user",
-                "content": content,
-            }),
+            Self::User { content, images } => {
+                if images.is_empty() {
+                    json!({
+                        "role": "user",
+                        "content": content,
+                    })
+                } else {
+                    let mut parts: Vec<Value> = Vec::with_capacity(images.len() + 1);
+                    if !content.trim().is_empty() {
+                        parts.push(json!({ "type": "text", "text": content }));
+                    }
+                    for img in images {
+                        parts.push(json!({
+                            "type": "image_url",
+                            "image_url": {
+                                "url": format!("data:{};base64,{}", img.mime_type, img.data_base64),
+                            }
+                        }));
+                    }
+                    json!({ "role": "user", "content": parts })
+                }
+            }
             Self::Assistant {
                 content,
                 tool_calls,

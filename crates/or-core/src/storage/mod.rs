@@ -669,7 +669,11 @@ impl Storage {
         let new_title = if current_title == DEFAULT_CONVERSATION_TITLE
             && message.role == MessageRole::User
         {
-            derive_title_from_prompt(&message.content)
+            if message.content.trim().is_empty() && !message.images.is_empty() {
+                "画像チャット".to_owned()
+            } else {
+                derive_title_from_prompt(&message.content)
+            }
         } else {
             current_title
         };

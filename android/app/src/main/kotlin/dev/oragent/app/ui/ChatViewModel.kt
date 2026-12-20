@@ -1,6 +1,7 @@
 package dev.oragent.app.ui
 
 import android.content.Context
+import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -22,6 +23,7 @@ import uniffi.or_core.ConversationSummary
 import uniffi.or_core.EngineConfig
 import uniffi.or_core.GoogleOAuthClientConfig
 import uniffi.or_core.GoogleOAuthStatus
+import uniffi.or_core.ImageAttachment
 import uniffi.or_core.LocationProvider
 import uniffi.or_core.MemoryItem
 import uniffi.or_core.ModelFilter
@@ -71,6 +73,8 @@ data class ChatUiState(
     val streaming: StreamingTurnState? = null,
     val errorMessage: String? = null,
     val pendingSharedText: String? = null,
+    val pendingImages: List<ImageAttachment> = emptyList(),
+    val shareEventSeq: Long = 0L,
 ) {
     val isGenerating: Boolean get() = streaming != null
 }
@@ -211,6 +215,48 @@ class ChatViewModel(
 
     fun consumeSharedText() {
         _uiState.update { it.copy(pendingSharedText = null) }
+    }
+
+    fun attachImageUris(uris: List<Uri>, context: Context, fromShareIntent: Boolean = false) {
+        if (uris.isEmpty()) return
+        val appContext = context.applicationContext
+        launchCore(
+            block = {
+                val remaining = MAX_ATTACHED_IMAGES - _uiState.value.pendingImages.size
+                if (remaining <= 0) {
+                    _uiState.update { it.copy(errorMessage = strings().imageLimitReached) }
+                    return@launchCore
+                }
+                val loaded = uris.take(remaining).mapNotNull { uri ->
+                    loadImageAttachment(appContext, uri)
+                }
+                if (loaded.isEmpty()) {
+                    _uiState.update { it.copy(errorMessage = strings().imageLoadFailed) }
+                    return@launchCore
+                }
+                val wasTruncated = uris.size > remaining
+                _uiState.update { state ->
+                    state.copy(
+                        pendingImages = (state.pendingImages + loaded).take(MAX_ATTACHED_IMAGES),
+                        shareEventSeq = if (fromShareIntent) state.shareEventSeq + 1L else state.shareEventSeq,
+                        errorMessage = if (wasTruncated) strings().imageLimitReached else state.errorMessage,
+                    )
+                }
+            },
+            onSuccess = { },
+        )
+    }
+
+    fun removePendingImage(index: Int) {
+        _uiState.update { state ->
+            if (index !in state.pendingImages.indices) {
+                state
+            } else {
+                state.copy(
+                    pendingImages = state.pendingImages.filterIndexed { i, _ -> i != index },
+                )
+            }
+        }
     }
 
     fun saveApiKey(apiKey: String): Boolean {
@@ -397,7 +443,7 @@ class ChatViewModel(
     fun selectConversation(conversationId: String) {
         if (_uiState.value.conversation?.id == conversationId) return
         cancelActiveTurn()
-        _uiState.update { it.copy(streaming = null) }
+        _uiState.update { it.copy(streaming = null, pendingImages = emptyList()) }
         launchCore(
             block = { engine.getConversation(conversationId) },
             onSuccess = { detail ->
@@ -414,7 +460,7 @@ class ChatViewModel(
     fun deleteConversation(conversationId: String) {
         if (_uiState.value.conversation?.id == conversationId) {
             cancelActiveTurn()
-            _uiState.update { it.copy(streaming = null) }
+            _uiState.update { it.copy(streaming = null, pendingImages = emptyList()) }
         }
         launchCore(
             block = {
@@ -564,7 +610,8 @@ class ChatViewModel(
 
     fun sendMessage(prompt: String) {
         val trimmed = prompt.trim()
-        if (trimmed.isEmpty()) return
+        val imagesToSend = _uiState.value.pendingImages
+        if (trimmed.isEmpty() && imagesToSend.isEmpty()) return
         val convId = _uiState.value.conversation?.id ?: return
 
         cancelActiveTurn()
@@ -572,6 +619,7 @@ class ChatViewModel(
         _uiState.update {
             it.copy(
                 streaming = StreamingTurnState(),
+                pendingImages = emptyList(),
                 errorMessage = null,
             )
         }
@@ -581,6 +629,7 @@ class ChatViewModel(
                 engine.startTurn(
                     conversationId = convId,
                     userPrompt = trimmed,
+                    images = imagesToSend,
                     observer = object : TurnObserver {
                         override fun onEvent(event: TurnEvent) {
                             handleTurnEvent(turnId, convId, event)
@@ -605,6 +654,7 @@ class ChatViewModel(
                     _uiState.update {
                         it.copy(
                             streaming = null,
+                            pendingImages = imagesToSend,
                             errorMessage = err.displayMessage(strings()),
                         )
                     }

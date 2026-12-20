@@ -12,6 +12,8 @@ fun CoreException.displayMessage(strings: AppStrings): String = when (this) {
     is CoreException.InvalidMemory -> strings.errInvalidMemory(reason)
     is CoreException.MemoryNotFound -> strings.errMemoryNotFound(idOrKey)
     is CoreException.IncompatibleSkillTools -> strings.errIncompatibleSkillTools(modelId, skillId)
+    is CoreException.ModelLacksVisionSupport -> strings.errModelLacksVisionSupport(modelId)
+    is CoreException.InvalidImage -> strings.errInvalidImage(reason)
     is CoreException.MaxToolRoundsExceeded -> strings.errMaxToolRounds(maxRounds.toInt())
     is CoreException.ApiException -> strings.errApi(status.toInt(), detail)
     is CoreException.Network -> strings.errNetwork(reason)

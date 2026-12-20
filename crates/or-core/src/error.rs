@@ -34,6 +34,12 @@ pub enum CoreError {
         skill_id: String,
     },
 
+    #[error("Selected model '{model_id}' does not support image input (vision)")]
+    ModelLacksVisionSupport { model_id: String },
+
+    #[error("Invalid image attachment: {reason}")]
+    InvalidImage { reason: String },
+
     #[error("Tool loop exceeded maximum rounds ({max_rounds})")]
     MaxToolRoundsExceeded { max_rounds: u8 },
 
