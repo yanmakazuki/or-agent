@@ -40,12 +40,23 @@ pub(crate) enum ChatTurnMessage {
 }
 
 impl ChatTurnMessage {
-    pub(crate) fn from_record(record: &MessageRecord) -> Option<Self> {
+    pub(crate) fn from_record(record: &MessageRecord, include_images: bool) -> Option<Self> {
         match record.role {
-            MessageRole::User => Some(Self::User {
-                content: record.content.clone(),
-                images: record.images.clone(),
-            }),
+            MessageRole::User => {
+                let (content, images) = if include_images {
+                    (record.content.clone(), record.images.clone())
+                } else if record.images.is_empty() {
+                    (record.content.clone(), Vec::new())
+                } else {
+                    let content = if record.content.trim().is_empty() {
+                        "[image attachment omitted]".to_owned()
+                    } else {
+                        record.content.clone()
+                    };
+                    (content, Vec::new())
+                };
+                Some(Self::User { content, images })
+            }
             MessageRole::Assistant => Some(Self::Assistant {
                 content: record.content.clone(),
                 tool_calls: Vec::new(),

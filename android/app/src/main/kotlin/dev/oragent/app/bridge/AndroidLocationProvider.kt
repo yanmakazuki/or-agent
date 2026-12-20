@@ -36,6 +36,8 @@ object LocationPermissionGate {
         requester = null
     }
 
+    private val requestLock = Any()
+
     fun ensureLocationPermission(context: Context, highAccuracy: Boolean): Boolean {
         val appContext = context.applicationContext
         val hasFine = hasPermission(appContext, Manifest.permission.ACCESS_FINE_LOCATION)
@@ -43,51 +45,60 @@ object LocationPermissionGate {
         if (hasFine) return true
         if (!highAccuracy && hasCoarse) return true
 
-        val handler = requester ?: return false
-        val permissions = if (highAccuracy) {
-            arrayOf(
-                Manifest.permission.ACCESS_FINE_LOCATION,
-                Manifest.permission.ACCESS_COARSE_LOCATION,
-            )
-        } else {
-            arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION)
-        }
-
-        val latch = CountDownLatch(1)
-        val callbackInvoked = AtomicBoolean(false)
-        val grantResults = AtomicReference<Map<String, Boolean>>(emptyMap())
-        val onResult: (Map<String, Boolean>) -> Unit = { result ->
-            if (callbackInvoked.compareAndSet(false, true)) {
-                grantResults.set(result)
-                latch.countDown()
+        // Serialize permission requests so concurrent location tool calls cannot overwrite
+        // MainActivity's single pendingPermissionCallback slot.
+        synchronized(requestLock) {
+            if (hasPermission(appContext, Manifest.permission.ACCESS_FINE_LOCATION)) return true
+            if (!highAccuracy && hasPermission(appContext, Manifest.permission.ACCESS_COARSE_LOCATION)) {
+                return true
             }
-        }
 
-        val mainHandler = Handler(Looper.getMainLooper())
-        mainHandler.post {
-            try {
-                handler(permissions, onResult)
-            } catch (_: Throwable) {
-                onResult(emptyMap())
+            val handler = requester ?: return false
+            val permissions = if (highAccuracy) {
+                arrayOf(
+                    Manifest.permission.ACCESS_FINE_LOCATION,
+                    Manifest.permission.ACCESS_COARSE_LOCATION,
+                )
+            } else {
+                arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION)
             }
-        }
 
-        val completed = try {
-            latch.await(REQUEST_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-        } catch (_: InterruptedException) {
-            Thread.currentThread().interrupt()
-            return false
-        }
-        if (!completed) return false
+            val latch = CountDownLatch(1)
+            val callbackInvoked = AtomicBoolean(false)
+            val grantResults = AtomicReference<Map<String, Boolean>>(emptyMap())
+            val onResult: (Map<String, Boolean>) -> Unit = { result ->
+                if (callbackInvoked.compareAndSet(false, true)) {
+                    grantResults.set(result)
+                    latch.countDown()
+                }
+            }
 
-        val results = grantResults.get()
-        if (results[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
-            results[Manifest.permission.ACCESS_COARSE_LOCATION] == true
-        ) {
-            return true
+            val mainHandler = Handler(Looper.getMainLooper())
+            mainHandler.post {
+                try {
+                    handler(permissions, onResult)
+                } catch (_: Throwable) {
+                    onResult(emptyMap())
+                }
+            }
+
+            val completed = try {
+                latch.await(REQUEST_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                return false
+            }
+            if (!completed) return false
+
+            val results = grantResults.get()
+            if (results[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
+                results[Manifest.permission.ACCESS_COARSE_LOCATION] == true
+            ) {
+                return true
+            }
+            return hasPermission(appContext, Manifest.permission.ACCESS_FINE_LOCATION) ||
+                hasPermission(appContext, Manifest.permission.ACCESS_COARSE_LOCATION)
         }
-        return hasPermission(appContext, Manifest.permission.ACCESS_FINE_LOCATION) ||
-            hasPermission(appContext, Manifest.permission.ACCESS_COARSE_LOCATION)
     }
 
     private fun hasPermission(context: Context, permission: String): Boolean =
@@ -150,7 +161,11 @@ class AndroidLocationProvider(context: Context) : LocationProvider {
         for (provider in providers) {
             val remainingNanos = deadlineNanos - System.nanoTime()
             if (remainingNanos <= 0L) break
-            requestFreshLocation(locationManager, provider, remainingNanos)?.let { return it }
+            val attemptNanos = minOf(
+                remainingNanos,
+                TimeUnit.SECONDS.toNanos(PER_PROVIDER_TIMEOUT_SECONDS),
+            )
+            requestFreshLocation(locationManager, provider, attemptNanos)?.let { return it }
         }
         return null
     }
@@ -247,6 +262,7 @@ class AndroidLocationProvider(context: Context) : LocationProvider {
 
     companion object {
         private const val FRESH_FIX_TIMEOUT_SECONDS = 8L
+        private const val PER_PROVIDER_TIMEOUT_SECONDS = 4L
         private const val GEOCODE_TIMEOUT_SECONDS = 3L
     }
 }

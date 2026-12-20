@@ -86,7 +86,7 @@ fun ComposerBar(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box {
@@ -254,7 +254,7 @@ private fun PendingImageThumbnail(
     removeDescription: String,
     onRemove: () -> Unit,
 ) {
-    val bitmap = remember(image.dataBase64) { decodeImageBitmap(image) }
+    val bitmap = rememberDecodedThumbnail(image, maxEdgePx = 256)
     Box(modifier = Modifier.size(72.dp)) {
         if (bitmap != null) {
             Image(

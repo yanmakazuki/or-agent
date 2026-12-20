@@ -78,9 +78,7 @@ fun MessageItem(message: MessageRecord, strings: AppStrings) {
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         message.images.forEach { attachment ->
-                            val bitmap = remember(attachment.dataBase64) {
-                                decodeImageBitmap(attachment)
-                            }
+                            val bitmap = rememberDecodedThumbnail(attachment, maxEdgePx = 384)
                             if (bitmap != null) {
                                 Image(
                                     bitmap = bitmap,

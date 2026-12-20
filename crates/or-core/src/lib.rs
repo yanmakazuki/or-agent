@@ -23,14 +23,14 @@ use crate::domain::conversation::{
     TurnObserver, validate_image_attachments,
 };
 use crate::domain::memory::MemoryItem;
-use crate::domain::model::{ModelFilter, ModelSpec, ToolFallbackPolicy, check_compatibility};
+use crate::domain::model::{
+    CompatibilityIssue, ModelFilter, ModelSpec, ToolFallbackPolicy, check_compatibility,
+};
 use crate::domain::skill::{
     REMOVED_SKILL_IDS, Skill, SkillSource, SkillSummary, SkillTemplateInfo,
     bundled_skill_documents, installable_skill_templates, parse_skill_markdown,
 };
-use crate::domain::tool::{
-    ApprovalDecision, LocationProvider, ToolSpec, WebSearchConfig, WebSearchMode,
-};
+use crate::domain::tool::{ApprovalDecision, LocationProvider, ToolSpec, WebSearchConfig};
 use crate::error::{CoreError, CoreResult};
 use crate::oauth::{
     GoogleOAuthClientConfig, GoogleOAuthFlowStart, GoogleOAuthStatus, OAuthManager,
@@ -406,23 +406,22 @@ impl OrEngine {
         }
 
         let initial_skills = self.storage.get_skills_by_ids(&meta.active_skill_ids)?;
-        if !model.capabilities.supports_tools
-            && self.config.tool_fallback_policy == ToolFallbackPolicy::RejectTurn
-        {
-            if let Some(incompatible_skill) = initial_skills
-                .iter()
-                .find(|s| s.tools.iter().any(ToolSpec::is_client_executed))
-            {
-                return Err(CoreError::IncompatibleSkillTools {
-                    model_id: model.id.clone(),
-                    skill_id: incompatible_skill.id.clone(),
-                });
-            }
-            if meta.web_search.mode == WebSearchMode::ClientDuckDuckGo {
-                return Err(CoreError::IncompatibleSkillTools {
-                    model_id: model.id.clone(),
-                    skill_id: "web_search".to_owned(),
-                });
+        if self.config.tool_fallback_policy == ToolFallbackPolicy::RejectTurn {
+            for issue in check_compatibility(&model, &initial_skills, meta.web_search) {
+                match issue {
+                    CompatibilityIssue::ModelLacksToolSupport {
+                        model_id, skill_id, ..
+                    } => {
+                        return Err(CoreError::IncompatibleSkillTools { model_id, skill_id });
+                    }
+                    CompatibilityIssue::ClientWebSearchRequiresToolSupport { model_id } => {
+                        return Err(CoreError::IncompatibleSkillTools {
+                            model_id,
+                            skill_id: "web_search".to_owned(),
+                        });
+                    }
+                    CompatibilityIssue::ContextWindowBelowSkillRecommendation { .. } => {}
+                }
             }
         }
 
@@ -443,7 +442,9 @@ impl OrEngine {
 
         let mut working_history: Vec<ChatTurnMessage> = prior_records
             .iter()
-            .filter_map(ChatTurnMessage::from_record)
+            .filter_map(|rec| {
+                ChatTurnMessage::from_record(rec, model.capabilities.supports_vision)
+            })
             .collect();
         working_history.push(ChatTurnMessage::User {
             content: user_prompt,

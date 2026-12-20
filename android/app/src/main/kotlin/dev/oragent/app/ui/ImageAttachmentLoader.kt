@@ -4,11 +4,18 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
 import android.net.Uri
+import android.os.Build
 import android.util.Base64
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.core.content.IntentCompat
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import uniffi.or_core.ImageAttachment
 import java.io.ByteArrayOutputStream
 import kotlin.math.roundToInt
@@ -81,27 +88,23 @@ fun loadImageAttachment(context: Context, uri: Uri): ImageAttachment? {
     return runCatching {
         val resolver = context.contentResolver
 
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        resolver.openInputStream(uri)?.use { stream ->
-            BitmapFactory.decodeStream(stream, null, bounds)
-        } ?: return null
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-
-        val decodeOptions = BitmapFactory.Options().apply {
-            inSampleSize = computeSampleSize(bounds.outWidth, bounds.outHeight, MAX_IMAGE_EDGE_PX)
-        }
-        val decoded = resolver.openInputStream(uri)?.use { stream ->
-            BitmapFactory.decodeStream(stream, null, decodeOptions)
-        } ?: return null
-
-        val (targetWidth, targetHeight) =
-            computeScaledDimensions(decoded.width, decoded.height, MAX_IMAGE_EDGE_PX)
-        val bitmap = if (targetWidth != decoded.width || targetHeight != decoded.height) {
-            val scaled = Bitmap.createScaledBitmap(decoded, targetWidth, targetHeight, true)
-            if (scaled !== decoded) decoded.recycle()
-            scaled
+        val bitmap = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            // ImageDecoder applies EXIF rotation, reads HEIC/HEIF, and consumes one-shot
+            // ContentResolver streams exactly once.
+            val source = ImageDecoder.createSource(resolver, uri)
+            ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                val (targetW, targetH) = computeScaledDimensions(
+                    info.size.width,
+                    info.size.height,
+                    MAX_IMAGE_EDGE_PX,
+                )
+                if (targetW != info.size.width || targetH != info.size.height) {
+                    decoder.setTargetSize(targetW, targetH)
+                }
+            }
         } else {
-            decoded
+            decodeBitmapLegacy(context, uri) ?: return null
         }
 
         val bytes = ByteArrayOutputStream()
@@ -114,9 +117,54 @@ fun loadImageAttachment(context: Context, uri: Uri): ImageAttachment? {
     }.getOrNull()
 }
 
-fun decodeImageBitmap(attachment: ImageAttachment): ImageBitmap? {
+private fun decodeBitmapLegacy(context: Context, uri: Uri): Bitmap? {
+    val resolver = context.contentResolver
+
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    resolver.openInputStream(uri)?.use { stream ->
+        BitmapFactory.decodeStream(stream, null, bounds)
+    } ?: return null
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+
+    val decodeOptions = BitmapFactory.Options().apply {
+        inSampleSize = computeSampleSize(bounds.outWidth, bounds.outHeight, MAX_IMAGE_EDGE_PX)
+    }
+    val decoded = resolver.openInputStream(uri)?.use { stream ->
+        BitmapFactory.decodeStream(stream, null, decodeOptions)
+    } ?: return null
+
+    val (targetWidth, targetHeight) =
+        computeScaledDimensions(decoded.width, decoded.height, MAX_IMAGE_EDGE_PX)
+    if (targetWidth == decoded.width && targetHeight == decoded.height) return decoded
+    val scaled = Bitmap.createScaledBitmap(decoded, targetWidth, targetHeight, true)
+    if (scaled !== decoded) decoded.recycle()
+    return scaled
+}
+
+fun decodeImageBitmap(attachment: ImageAttachment, maxEdgePx: Int = 384): ImageBitmap? {
     return runCatching {
         val bytes = Base64.decode(attachment.dataBase64, Base64.DEFAULT)
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+
+        val decodeOptions = BitmapFactory.Options().apply {
+            inSampleSize = computeSampleSize(bounds.outWidth, bounds.outHeight, maxEdgePx)
+        }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOptions)?.asImageBitmap()
     }.getOrNull()
+}
+
+@Composable
+fun rememberDecodedThumbnail(attachment: ImageAttachment, maxEdgePx: Int = 384): ImageBitmap? {
+    val bitmap by produceState<ImageBitmap?>(
+        initialValue = null,
+        key1 = attachment.dataBase64,
+        key2 = maxEdgePx,
+    ) {
+        value = withContext(Dispatchers.Default) {
+            decodeImageBitmap(attachment, maxEdgePx)
+        }
+    }
+    return bitmap
 }

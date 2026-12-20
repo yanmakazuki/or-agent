@@ -40,12 +40,21 @@ pub struct ConversationDetail {
     pub updated_at_unix_ms: i64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 pub struct ImageAttachment {
     /// Allowed MIME types: "image/jpeg", "image/png", "image/webp", "image/gif".
     pub mime_type: String,
     /// Raw base64-encoded image bytes (without `data:...;base64,` prefix).
     pub data_base64: String,
+}
+
+impl std::fmt::Debug for ImageAttachment {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ImageAttachment")
+            .field("mime_type", &self.mime_type)
+            .field("data_base64_len", &self.data_base64.len())
+            .finish()
+    }
 }
 
 /// Validates and normalizes user-supplied image attachments at the engine boundary.
@@ -215,4 +224,22 @@ pub enum TurnEvent {
 #[uniffi::export(with_foreign)]
 pub trait TurnObserver: Send + Sync {
     fn on_event(&self, event: TurnEvent);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn image_attachment_debug_omits_base64_payload() {
+        let attachment = ImageAttachment {
+            mime_type: "image/png".to_owned(),
+            data_base64: "YWJjZGVmZ2hpamtsbW5vcA==".to_owned(),
+        };
+
+        let rendered = format!("{attachment:?}");
+        assert!(rendered.contains("image/png"));
+        assert!(rendered.contains("data_base64_len"));
+        assert!(!rendered.contains("YWJjZGVmZ2hpamtsbW5vcA=="));
+    }
 }

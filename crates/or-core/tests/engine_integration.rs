@@ -1810,6 +1810,132 @@ fn multimodal_image_turn_sends_data_url_and_persists_attachment() {
 }
 
 #[test]
+fn switching_from_vision_to_text_only_model_omits_historical_image_parts() {
+    let rt = Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+
+    let (addr, captured) = rt.block_on(async {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let captured: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let captured_clone = Arc::clone(&captured);
+        tokio::spawn(async move {
+            for round in 0..2 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let body = read_http_request_body(&mut socket).await;
+                captured_clone.lock().unwrap().push(body);
+                let text = if round == 0 {
+                    "It is a tiny image."
+                } else {
+                    "A tiny image described in text."
+                };
+                let chunk = serde_json::json!({
+                    "choices": [{ "delta": { "content": text } }]
+                });
+                let sse_body = format!("data: {chunk}\n\ndata: [DONE]\n\n");
+                let http_resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    sse_body.len(),
+                    sse_body
+                );
+                socket.write_all(http_resp.as_bytes()).await.unwrap();
+            }
+        });
+        (addr, captured)
+    });
+
+    let mut cfg = EngineConfig::in_memory();
+    cfg.base_url = Some(format!("http://{addr}"));
+    let engine = OrEngine::new(
+        cfg,
+        MemorySecretStore::with_openrouter_key(Some("sk-or-test")),
+        None,
+    )
+    .unwrap();
+    let conv = engine
+        .create_conversation("anthropic/claude-sonnet-4.5".into(), vec![])
+        .unwrap();
+
+    let png_base64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    let attachment = ImageAttachment {
+        mime_type: "image/png".into(),
+        data_base64: png_base64.into(),
+    };
+
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    engine
+        .start_turn(
+            conv.id.clone(),
+            "What is in this image?".into(),
+            vec![attachment],
+            Arc::new(DoneObserver {
+                done: Mutex::new(Some(done_tx)),
+            }),
+        )
+        .unwrap();
+    done_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("vision turn should complete");
+
+    let updated = engine
+        .set_conversation_model(conv.id.clone(), "deepseek/deepseek-r1".into())
+        .unwrap();
+    assert_eq!(updated.model_id, "deepseek/deepseek-r1");
+
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    engine
+        .start_turn(
+            conv.id.clone(),
+            "Now describe it in words.".into(),
+            vec![],
+            Arc::new(DoneObserver {
+                done: Mutex::new(Some(done_tx)),
+            }),
+        )
+        .unwrap();
+    done_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("text-only follow-up turn should complete");
+
+    let bodies = captured.lock().unwrap();
+    assert_eq!(bodies.len(), 2);
+    assert!(bodies[0].contains("\"type\":\"image_url\""));
+    assert!(!bodies[1].contains("image_url"));
+
+    let followup_request: serde_json::Value = serde_json::from_str(&bodies[1]).unwrap();
+    assert_eq!(followup_request["model"], "deepseek/deepseek-r1");
+    let messages = followup_request["messages"]
+        .as_array()
+        .expect("wire messages array");
+    let history_user = messages
+        .iter()
+        .find(|message| {
+            message["role"] == "user"
+                && message["content"]
+                    .as_str()
+                    .is_some_and(|content| content == "What is in this image?")
+        })
+        .expect("historical user message should be sent as plain text");
+    assert!(history_user["content"].is_string());
+    assert!(
+        messages.iter().any(|message| {
+            message["role"] == "user"
+                && message["content"]
+                    .as_str()
+                    .is_some_and(|content| content == "Now describe it in words.")
+        }),
+        "follow-up user message missing from wire payload"
+    );
+
+    let detail = engine.get_conversation(conv.id).unwrap();
+    assert_eq!(detail.messages[0].images.len(), 1);
+    assert!(detail.messages[1].images.is_empty());
+}
+
+#[test]
 fn image_turn_rejects_non_vision_model_and_invalid_mime() {
     let engine = OrEngine::new(
         EngineConfig::in_memory(),

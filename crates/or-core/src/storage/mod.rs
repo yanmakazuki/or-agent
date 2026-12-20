@@ -288,11 +288,14 @@ impl Storage {
             if !query_terms.is_empty() {
                 let id_lower = spec.id.to_lowercase();
                 let name_lower = spec.name.to_lowercase();
-                let desc_lower = spec.description.to_lowercase();
+                let mut desc_lower: Option<String> = None;
                 let matches = query_terms.iter().all(|term| {
-                    id_lower.contains(term)
-                        || name_lower.contains(term)
-                        || desc_lower.contains(term)
+                    if id_lower.contains(term) || name_lower.contains(term) {
+                        return true;
+                    }
+                    desc_lower
+                        .get_or_insert_with(|| spec.description.to_lowercase())
+                        .contains(term)
                 });
                 if !matches {
                     continue;
