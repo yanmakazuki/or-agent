@@ -151,11 +151,11 @@ fun MarkdownText(markdown: String, modifier: Modifier = Modifier) {
     SelectionContainer {
         Column(
             modifier = modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            blocks.forEach { block ->
+            blocks.forEachIndexed { index, block ->
                 when (block) {
-                    is MarkdownBlock.Heading -> RenderHeading(block)
+                    is MarkdownBlock.Heading -> RenderHeading(block, isFirst = index == 0)
                     is MarkdownBlock.CodeBlock -> RenderCodeBlock(block)
                     is MarkdownBlock.BulletList -> RenderBulletList(block)
                     is MarkdownBlock.OrderedList -> RenderOrderedList(block)
@@ -180,19 +180,24 @@ private fun rememberInlineAnnotated(text: String): AnnotatedString {
 }
 
 @Composable
-private fun RenderHeading(block: MarkdownBlock.Heading) {
+private fun RenderHeading(block: MarkdownBlock.Heading, isFirst: Boolean) {
     val style = when (block.level) {
         1 -> MaterialTheme.typography.headlineSmall
         2 -> MaterialTheme.typography.titleLarge
         3 -> MaterialTheme.typography.titleMedium
         else -> MaterialTheme.typography.titleSmall
     }
+    val topPadding = when {
+        isFirst -> 0.dp
+        block.level <= 2 -> 14.dp
+        else -> 8.dp
+    }
     Text(
         text = rememberInlineAnnotated(block.text),
         style = style,
         fontWeight = FontWeight.Bold,
         color = MaterialTheme.colorScheme.onSurface,
-        modifier = Modifier.padding(top = if (block.level <= 2) 6.dp else 3.dp),
+        modifier = Modifier.padding(top = topPadding, bottom = 0.dp),
     )
 }
 
@@ -272,7 +277,7 @@ private fun RenderHorizontalRule() {
 @Composable
 private fun RenderBulletList(block: MarkdownBlock.BulletList) {
     val colorScheme = MaterialTheme.colorScheme
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         block.items.forEach { item ->
             Row(
                 modifier = Modifier
@@ -304,7 +309,7 @@ private fun RenderOrderedList(block: MarkdownBlock.OrderedList) {
         val maxDigits = block.items.maxOfOrNull { "${it.number}.".length } ?: 1
         (maxDigits * 8 + 6).dp
     }
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         block.items.forEach { item ->
             Row(
                 modifier = Modifier

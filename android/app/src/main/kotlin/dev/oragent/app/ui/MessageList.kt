@@ -118,9 +118,9 @@ fun MessageItem(message: MessageRecord, strings: AppStrings) {
             if (reasoning.isNotBlank()) {
                 MessageActionButton(
                     label = if (reasoningExpanded) {
-                        strings.reasoningHideAction
+                        "▾ ${strings.reasoningHideAction}"
                     } else {
-                        strings.reasoningShowAction
+                        "▸ ${strings.reasoningShowAction}"
                     },
                     onClick = { reasoningExpanded = !reasoningExpanded },
                 )
@@ -133,6 +133,7 @@ fun MessageItem(message: MessageRecord, strings: AppStrings) {
                         webSearches = u.webSearchRequests.toInt(),
                     ),
                     style = MaterialTheme.typography.labelSmall,
+                    fontFamily = FontFamily.Monospace,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }

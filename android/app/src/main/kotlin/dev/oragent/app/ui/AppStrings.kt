@@ -3,6 +3,10 @@ package dev.oragent.app.ui
 import uniffi.or_core.Skill
 import uniffi.or_core.SkillSummary
 import uniffi.or_core.SkillTemplateInfo
+import java.util.Locale
+
+internal fun formatTokenCount(totalTokens: Int): String =
+    String.format(Locale.US, "%,d", totalTokens)
 
 enum class AppLanguage { JAPANESE, ENGLISH }
 
@@ -257,7 +261,7 @@ object JapaneseStrings : AppStrings {
     override val resultLabel = "Result:"
     override val sourcesLabel = "参照元:"
     override fun usageSummary(totalTokens: Int, webSearches: Int) =
-        if (webSearches > 0) "$totalTokens tok · Web検索 ${webSearches}回" else "$totalTokens tok"
+        if (webSearches > 0) "${formatTokenCount(totalTokens)} tok · Web検索 ${webSearches}回" else "${formatTokenCount(totalTokens)} tok"
 
     override val apiKeyDialogTitle = "OpenRouter APIキー"
     override fun apiKeyCurrentHint(masked: String) =
@@ -453,7 +457,7 @@ object EnglishStrings : AppStrings {
     override val resultLabel = "Result:"
     override val sourcesLabel = "Sources:"
     override fun usageSummary(totalTokens: Int, webSearches: Int) =
-        if (webSearches > 0) "$totalTokens tok · Web search ×$webSearches" else "$totalTokens tok"
+        if (webSearches > 0) "${formatTokenCount(totalTokens)} tok · Web search ×$webSearches" else "${formatTokenCount(totalTokens)} tok"
 
     override val apiKeyDialogTitle = "OpenRouter API Key"
     override fun apiKeyCurrentHint(masked: String) =

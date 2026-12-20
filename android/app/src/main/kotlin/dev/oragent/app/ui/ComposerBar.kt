@@ -46,7 +46,9 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import uniffi.or_core.ImageAttachment
 import uniffi.or_core.WebSearchConfig
 import uniffi.or_core.WebSearchEngine
@@ -138,6 +140,25 @@ fun ComposerBar(
                         ) {
                             PlusIcon()
                         }
+                        if (activeSkillCount > 0) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(top = 1.dp, end = 1.dp)
+                                    .size(18.dp)
+                                    .clip(CircleShape)
+                                    .background(colorScheme.primary),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = if (activeSkillCount > 9) "9+" else activeSkillCount.toString(),
+                                    color = colorScheme.onPrimary,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    lineHeight = 10.sp,
+                                )
+                            }
+                        }
                         DropdownMenu(
                             expanded = showMenu,
                             onDismissRequest = { showMenu = false },
@@ -224,7 +245,7 @@ fun ComposerBar(
                                 text = {
                                     Text(
                                         if (activeSkillCount > 0) {
-                                            strings.skillsActive(activeSkillCount)
+                                            "✓ ${strings.skillsActive(activeSkillCount)}"
                                         } else {
                                             strings.selectSkills
                                         }
@@ -283,36 +304,30 @@ fun ComposerBar(
                             onClick = onSend,
                             enabled = prompt.isNotBlank() || pendingImages.isNotEmpty(),
                             modifier = Modifier.size(42.dp),
+                            colors = IconButtonDefaults.filledIconButtonColors(
+                                containerColor = colorScheme.primary,
+                                contentColor = colorScheme.onPrimary,
+                                disabledContainerColor = colorScheme.surfaceContainerHighest,
+                                disabledContentColor = colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
+                            ),
                         ) {
                             SendArrowIcon()
                         }
                     }
                 }
 
-                if (webSearch.mode != WebSearchMode.DISABLED || activeSkillCount > 0) {
+                if (webSearch.mode != WebSearchMode.DISABLED) {
                     Row(
                         modifier = Modifier.padding(start = 46.dp, bottom = 2.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        if (webSearch.mode != WebSearchMode.DISABLED) {
-                            Text(
-                                text = formatWebSearchLabel(webSearch, strings),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                softWrap = false,
-                            )
-                        }
-                        if (activeSkillCount > 0) {
-                            Text(
-                                text = strings.skillsActive(activeSkillCount),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                softWrap = false,
-                            )
-                        }
+                        Text(
+                            text = formatWebSearchLabel(webSearch, strings),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
                     }
                 }
             }

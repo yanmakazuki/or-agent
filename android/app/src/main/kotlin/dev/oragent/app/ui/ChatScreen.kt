@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -50,8 +51,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.contentDescription
@@ -165,29 +169,38 @@ fun ChatScreen(viewModel: ChatViewModel, strings: AppStrings) {
                             color = MaterialTheme.colorScheme.surfaceContainerHigh,
                             shape = MaterialTheme.shapes.medium,
                             modifier = Modifier
-                                .fillMaxWidth()
+                                .widthIn(max = 240.dp)
                                 .clickable { activeOverlay = ChatOverlay.MODEL_PICKER },
                         ) {
                             Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 14.dp, vertical = 6.dp),
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 Text(
                                     text = displayModel,
                                     style = MaterialTheme.typography.titleSmall,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f),
+                                    modifier = Modifier.weight(1f, fill = false),
                                 )
-                                Spacer(modifier = Modifier.width(6.dp))
                                 Text(
                                     text = "▾",
                                     style = MaterialTheme.typography.titleSmall,
                                 )
                             }
+                        }
+                    },
+                    actions = {
+                        IconButton(
+                            onClick = {
+                                inputPrompt = ""
+                                activeOverlay = null
+                                viewModel.createNewConversation()
+                            },
+                            modifier = Modifier.semantics { contentDescription = strings.newChat },
+                        ) {
+                            NewChatIcon()
                         }
                     },
                 )
@@ -551,6 +564,27 @@ private fun HamburgerIcon() {
                 cap = StrokeCap.Round,
             )
         }
+    }
+}
+
+@Composable
+private fun NewChatIcon() {
+    val color = LocalContentColor.current
+    Canvas(modifier = Modifier.size(22.dp)) {
+        val strokeWidth = 1.9.dp.toPx()
+        val inset = size.width * 0.14f
+        drawRoundRect(
+            color = color,
+            topLeft = Offset(inset, inset),
+            size = Size(size.width - inset * 2f, size.height - inset * 2f),
+            cornerRadius = CornerRadius(4.dp.toPx()),
+            style = Stroke(strokeWidth),
+        )
+        val cx = size.width / 2f
+        val cy = size.height / 2f
+        val arm = size.width * 0.16f
+        drawLine(color, Offset(cx - arm, cy), Offset(cx + arm, cy), strokeWidth, StrokeCap.Round)
+        drawLine(color, Offset(cx, cy - arm), Offset(cx, cy + arm), strokeWidth, StrokeCap.Round)
     }
 }
 
