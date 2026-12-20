@@ -179,6 +179,7 @@ fun ChatScreen(viewModel: ChatViewModel, strings: AppStrings) {
                         mode = WebSearchMode.DISABLED,
                         engine = WebSearchEngine.AUTO,
                         maxResults = 5u,
+                        enableXSearch = false,
                     ),
                     strings = strings,
                     onUpdateWebSearch = viewModel::updateWebSearch,

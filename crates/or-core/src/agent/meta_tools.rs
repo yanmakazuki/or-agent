@@ -35,7 +35,8 @@ pub(crate) const SKILL_MANAGER_SYSTEM_GUIDANCE: &str = "\
 You can manage skills for this app when the user asks to install, create, or enable a skill (such as Google Calendar or Google Drive):
 - Call `skill_catalog` first to inspect installed skills, ready-made templates (`google-workspace-calendar` and `google-workspace-drive` use Google OAuth REST APIs), and Google OAuth connection status.
 - Call `skill_install` with `template_id` when a matching template exists, or pass a complete `skill_markdown` (`---` YAML frontmatter + Markdown instructions) to create a new custom skill.
-- Once the user approves `skill_install` or `skill_set_enabled`, the skill's tools become immediately callable in your very next step within the same turn.";
+- Once the user approves `skill_install` or `skill_set_enabled`, the skill's tools become immediately callable in your very next step within the same turn.
+- If the user asks how to configure Google Workspace OAuth in this app, explain that it uses local loopback PKCE (`http://127.0.0.1:<port>/oauth2callback`) with a Google Cloud **Desktop app** OAuth Client ID entered in the left menu -> Google Workspace Auth.";
 
 /// Meta-tool definitions advertised to OpenRouter when client tool-calling is supported.
 pub(crate) fn meta_tool_defs() -> Vec<(MetaTool, FunctionToolDef)> {

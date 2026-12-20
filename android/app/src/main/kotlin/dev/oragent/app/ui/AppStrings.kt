@@ -51,6 +51,7 @@ interface AppStrings {
     val webSearchChipOff: String
     fun webSearchChipOpenRouter(engine: String): String
     val webSearchChipDdg: String
+    fun webSearchXSearchToggle(enabled: Boolean): String
     fun skillsActive(count: Int): String
     val selectSkills: String
     val messagePlaceholder: String
@@ -190,6 +191,8 @@ object JapaneseStrings : AppStrings {
     override val webSearchChipOff = "Web検索: OFF"
     override fun webSearchChipOpenRouter(engine: String) = "Web検索: OR ($engine)"
     override val webSearchChipDdg = "Web検索: DDG"
+    override fun webSearchXSearchToggle(enabled: Boolean) =
+        if (enabled) "✓ X検索を含む (Grok向け)" else "X検索を含む (Grok向け)"
     override fun skillsActive(count: Int) = "スキル ($count) 有効"
     override val selectSkills = "スキルを選択"
     override val messagePlaceholder = "メッセージを入力…"
@@ -349,6 +352,8 @@ object EnglishStrings : AppStrings {
     override val webSearchChipOff = "Web search: OFF"
     override fun webSearchChipOpenRouter(engine: String) = "Web search: OR ($engine)"
     override val webSearchChipDdg = "Web search: DDG"
+    override fun webSearchXSearchToggle(enabled: Boolean) =
+        if (enabled) "✓ Include X search (Grok)" else "Include X search (Grok)"
     override fun skillsActive(count: Int) = "Skills ($count) active"
     override val selectSkills = "Select skills"
     override val messagePlaceholder = "Type a message…"

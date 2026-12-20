@@ -8,6 +8,8 @@ pub struct WebSearchConfig {
     pub mode: WebSearchMode,
     pub engine: WebSearchEngine,
     pub max_results: u8,
+    #[serde(default)]
+    pub enable_x_search: bool,
 }
 
 impl Default for WebSearchConfig {
@@ -16,6 +18,7 @@ impl Default for WebSearchConfig {
             mode: WebSearchMode::Disabled,
             engine: WebSearchEngine::Auto,
             max_results: 5,
+            enable_x_search: false,
         }
     }
 }
@@ -138,6 +141,8 @@ pub enum ToolKind {
     OpenRouterServerWebSearch {
         engine: WebSearchEngine,
         max_results: u8,
+        #[serde(default)]
+        enable_x_search: bool,
     },
     /// Declarative HTTP webhook / REST endpoint defined in `SKILL.md` frontmatter.
     HttpEndpoint { config: HttpToolConfig },

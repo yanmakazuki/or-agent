@@ -111,6 +111,14 @@ pub(crate) struct AssembledToolCall {
     pub arguments_json: String,
 }
 
+/// Parameters for the OpenRouter server-side `openrouter:web_search` tool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ServerWebSearchParams {
+    pub engine: WebSearchEngine,
+    pub max_results: u8,
+    pub enable_x_search: bool,
+}
+
 /// Client-executed function tool advertised to OpenRouter.
 #[derive(Debug, Clone)]
 pub(crate) struct FunctionToolDef {
@@ -203,7 +211,7 @@ impl OpenRouterClient {
         system_prompt: Option<&str>,
         history: &[ChatTurnMessage],
         client_tools: &[FunctionToolDef],
-        server_web_search: Option<(WebSearchEngine, u8)>,
+        server_web_search: Option<ServerWebSearchParams>,
         cancel: &CancellationToken,
         mut on_delta: F,
     ) -> CoreResult<StreamedModelRound>
@@ -222,13 +230,17 @@ impl OpenRouterClient {
         }
 
         let mut wire_tools: Vec<Value> = Vec::new();
-        if let Some((engine, max_results)) = server_web_search {
+        if let Some(ws) = server_web_search {
+            let mut params = json!({
+                "engine": ws.engine.as_openrouter_str(),
+                "max_results": ws.max_results.clamp(1, 20),
+            });
+            if ws.enable_x_search {
+                params["x_search"] = json!({});
+            }
             wire_tools.push(json!({
                 "type": "openrouter:web_search",
-                "parameters": {
-                    "engine": engine.as_openrouter_str(),
-                    "max_results": max_results.clamp(1, 20),
-                }
+                "parameters": params,
             }));
         }
         for tool in client_tools {

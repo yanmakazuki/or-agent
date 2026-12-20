@@ -17,6 +17,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -80,7 +81,12 @@ fun ComposerBar(
                         DropdownMenuItem(
                             text = { Text(strings.webSearchOff) },
                             onClick = {
-                                onUpdateWebSearch(webSearch.copy(mode = WebSearchMode.DISABLED))
+                                onUpdateWebSearch(
+                                    webSearch.copy(
+                                        mode = WebSearchMode.DISABLED,
+                                        enableXSearch = false,
+                                    )
+                                )
                                 showWebMenu = false
                             },
                         )
@@ -92,6 +98,7 @@ fun ComposerBar(
                                         mode = WebSearchMode.OPEN_ROUTER_SERVER,
                                         engine = WebSearchEngine.AUTO,
                                         maxResults = 5u,
+                                        enableXSearch = webSearch.enableXSearch,
                                     )
                                 )
                                 showWebMenu = false
@@ -105,6 +112,7 @@ fun ComposerBar(
                                         mode = WebSearchMode.OPEN_ROUTER_SERVER,
                                         engine = WebSearchEngine.EXA,
                                         maxResults = 5u,
+                                        enableXSearch = webSearch.enableXSearch,
                                     )
                                 )
                                 showWebMenu = false
@@ -118,6 +126,7 @@ fun ComposerBar(
                                         mode = WebSearchMode.OPEN_ROUTER_SERVER,
                                         engine = WebSearchEngine.NATIVE,
                                         maxResults = 5u,
+                                        enableXSearch = webSearch.enableXSearch,
                                     )
                                 )
                                 showWebMenu = false
@@ -131,6 +140,7 @@ fun ComposerBar(
                                         mode = WebSearchMode.OPEN_ROUTER_SERVER,
                                         engine = WebSearchEngine.PERPLEXITY,
                                         maxResults = 5u,
+                                        enableXSearch = webSearch.enableXSearch,
                                     )
                                 )
                                 showWebMenu = false
@@ -144,8 +154,31 @@ fun ComposerBar(
                                         mode = WebSearchMode.CLIENT_DUCK_DUCK_GO,
                                         engine = WebSearchEngine.AUTO,
                                         maxResults = 5u,
+                                        enableXSearch = false,
                                     )
                                 )
+                                showWebMenu = false
+                            },
+                        )
+                        HorizontalDivider()
+                        DropdownMenuItem(
+                            text = {
+                                val xSearchActive = webSearch.mode == WebSearchMode.OPEN_ROUTER_SERVER &&
+                                    webSearch.enableXSearch
+                                Text(strings.webSearchXSearchToggle(xSearchActive))
+                            },
+                            onClick = {
+                                val updated = if (webSearch.mode == WebSearchMode.OPEN_ROUTER_SERVER) {
+                                    webSearch.copy(enableXSearch = !webSearch.enableXSearch)
+                                } else {
+                                    WebSearchConfig(
+                                        mode = WebSearchMode.OPEN_ROUTER_SERVER,
+                                        engine = WebSearchEngine.AUTO,
+                                        maxResults = 5u,
+                                        enableXSearch = true,
+                                    )
+                                }
+                                onUpdateWebSearch(updated)
                                 showWebMenu = false
                             },
                         )
@@ -215,7 +248,7 @@ private fun formatWebSearchLabel(config: WebSearchConfig, strings: AppStrings): 
                 WebSearchEngine.EXA -> "Exa"
                 WebSearchEngine.PERPLEXITY -> "Perplexity"
                 WebSearchEngine.PARALLEL -> "Parallel"
-            }
+            } + if (config.enableXSearch) "+X" else ""
             strings.webSearchChipOpenRouter(eng)
         }
         WebSearchMode.CLIENT_DUCK_DUCK_GO -> strings.webSearchChipDdg

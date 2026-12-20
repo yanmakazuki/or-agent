@@ -83,5 +83,9 @@ tools:
           scopes:
             - https://www.googleapis.com/auth/calendar.events
 ---
-Google Calendar API v3 を操作するスキルです。予定一覧取得時は `singleEvents: true`, `orderBy: "startTime"` を指定してください。
-Google OAuth 未連携エラーが返った場合は、左上の履歴ドロワー内「Google Workspace 連携」からサインインするよう案内してください。
+Google Calendar API v3 を操作するスキルです。
+
+- 相対日時（「今日」「明日」「来週」等）を扱う場合は、現在日時とタイムゾーンオフセット（例: `+09:00`）を正確に確認してから RFC3339 形式で `timeMin` / `timeMax` / `start.dateTime` / `end.dateTime` を指定してください。
+- 予定一覧取得時は必ず `singleEvents: true`, `orderBy: "startTime"` を指定してください。
+- 新規登録の前に対象日の既存予定を `gcal_api_list_events` で確認し、重複登録を防いでください。
+- Google OAuth 未連携エラーが返った場合は、左上のメニュー →「Google Workspace 連携」からサインインするよう案内してください（Google Cloud でクライアントを作成する際は、ローカルループバック PKCE を使うため **デスクトップ アプリ** 型を選択してください）。

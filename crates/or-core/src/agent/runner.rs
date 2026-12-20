@@ -20,12 +20,13 @@ use crate::domain::model::ModelSpec;
 use crate::domain::skill::{Skill, compose_system_prompt};
 use crate::domain::tool::{
     ApprovalDecision, ApprovalPolicy, ToolApprovalRequest, ToolKind, ToolSpec, WebSearchConfig,
-    WebSearchEngine, WebSearchMode,
+    WebSearchMode,
 };
 use crate::error::CoreError;
 use crate::oauth::OAuthManager;
 use crate::openrouter::{
-    AssembledToolCall, ChatTurnMessage, FunctionToolDef, OpenRouterClient, StreamDelta,
+    AssembledToolCall, ChatTurnMessage, FunctionToolDef, OpenRouterClient, ServerWebSearchParams,
+    StreamDelta,
 };
 use crate::storage::Storage;
 
@@ -501,18 +502,27 @@ fn load_active_skills(storage: &Storage, conversation_id: &str) -> Result<Vec<Sk
 fn resolve_server_web_search(
     conv_web: WebSearchConfig,
     active_skills: &[Skill],
-) -> Option<(WebSearchEngine, u8)> {
+) -> Option<ServerWebSearchParams> {
     if conv_web.mode == WebSearchMode::OpenRouterServer {
-        return Some((conv_web.engine, conv_web.max_results));
+        return Some(ServerWebSearchParams {
+            engine: conv_web.engine,
+            max_results: conv_web.max_results,
+            enable_x_search: conv_web.enable_x_search,
+        });
     }
     for skill in active_skills {
         for tool in &skill.tools {
             if let ToolKind::OpenRouterServerWebSearch {
                 engine,
                 max_results,
+                enable_x_search,
             } = tool.kind
             {
-                return Some((engine, max_results));
+                return Some(ServerWebSearchParams {
+                    engine,
+                    max_results,
+                    enable_x_search,
+                });
             }
         }
     }

@@ -188,6 +188,7 @@ fn bundled_skills_and_templates_parse_cleanly() {
                 mode: WebSearchMode::OpenRouterServer,
                 engine: WebSearchEngine::Exa,
                 max_results: 5,
+                enable_x_search: false,
             },
         )
         .expect("set server web search");
@@ -1210,6 +1211,81 @@ fn oauth_loopback_ignores_favicon_and_accepts_real_callback() {
     let status = engine.await_google_oauth_completion().unwrap();
     assert!(status.is_connected);
     assert!(status.has_refresh_token);
+}
+
+#[test]
+fn openrouter_web_search_includes_x_search_only_when_enabled() {
+    let rt = Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let (addr, captured) = rt.block_on(async {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let captured: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let captured_clone = Arc::clone(&captured);
+        tokio::spawn(async move {
+            for _ in 0..2 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let body = read_http_request_body(&mut socket).await;
+                captured_clone.lock().unwrap().push(body);
+                let chunk = serde_json::json!({
+                    "choices": [{ "delta": { "content": "ok" } }]
+                });
+                let sse_body = format!("data: {chunk}\n\ndata: [DONE]\n\n");
+                let http_resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    sse_body.len(),
+                    sse_body
+                );
+                socket.write_all(http_resp.as_bytes()).await.unwrap();
+            }
+        });
+        (addr, captured)
+    });
+
+    let mut cfg = EngineConfig::in_memory();
+    cfg.base_url = Some(format!("http://{addr}"));
+    let engine = OrEngine::new(
+        cfg,
+        MemorySecretStore::with_openrouter_key(Some("sk-or-test")),
+    )
+    .unwrap();
+    let conv = engine
+        .create_conversation("x-ai/grok-4".into(), vec![])
+        .unwrap();
+
+    for enable_x_search in [true, false] {
+        engine
+            .set_conversation_web_search(
+                conv.id.clone(),
+                WebSearchConfig {
+                    mode: WebSearchMode::OpenRouterServer,
+                    engine: WebSearchEngine::Native,
+                    max_results: 7,
+                    enable_x_search,
+                },
+            )
+            .unwrap();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let observer = Arc::new(DoneObserver {
+            done: Mutex::new(Some(done_tx)),
+        });
+        engine
+            .start_turn(conv.id.clone(), "latest posts".into(), observer)
+            .unwrap();
+        done_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("turn should complete");
+    }
+
+    let bodies = captured.lock().unwrap();
+    assert_eq!(bodies.len(), 2);
+    assert!(bodies[0].contains("\"type\":\"openrouter:web_search\""));
+    assert!(bodies[0].contains("\"x_search\":{}"));
+    assert!(bodies[1].contains("\"type\":\"openrouter:web_search\""));
+    assert!(!bodies[1].contains("\"x_search\""));
 }
 
 async fn read_http_request_body(socket: &mut tokio::net::TcpStream) -> String {

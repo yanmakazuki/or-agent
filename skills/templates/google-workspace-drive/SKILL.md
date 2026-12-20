@@ -49,4 +49,8 @@ tools:
           scopes:
             - https://www.googleapis.com/auth/drive.readonly
 ---
-Google Driveを検索する際は `fields` に `"files(id,name,mimeType,modifiedTime,webViewLink)"` を指定し、Googleドキュメント（`application/vnd.google-apps.document`）の中身を読む場合は `gdrive_export_google_doc`（`mimeType: "text/plain"`）を使用してください。
+Google Drive API v3 を操作するスキルです。
+
+- ファイル検索時はデフォルトで `trashed = false` を条件に含め、`fields` に `"files(id,name,mimeType,modifiedTime,webViewLink)"` を指定してください。
+- Googleドキュメント（`application/vnd.google-apps.document`）やスプレッドシート（`application/vnd.google-apps.spreadsheet`）の本文を読む場合は `gdrive_export_google_doc`（`mimeType: "text/plain"` または `"text/csv"`）を使用してください。
+- Google OAuth 未連携エラーが返った場合は、左上のメニュー →「Google Workspace 連携」からサインインするよう案内してください（Google Cloud 側は **デスクトップ アプリ** 型の OAuth クライアントを使用します）。
