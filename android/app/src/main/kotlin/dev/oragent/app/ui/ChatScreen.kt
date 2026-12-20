@@ -130,15 +130,30 @@ fun ChatScreen(viewModel: ChatViewModel, strings: AppStrings) {
                         Surface(
                             color = MaterialTheme.colorScheme.secondaryContainer,
                             shape = MaterialTheme.shapes.medium,
-                            modifier = Modifier.clickable { showModelSheet = true },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { showModelSheet = true },
                         ) {
-                            Text(
-                                text = "$displayModel ▾",
-                                style = MaterialTheme.typography.titleSmall,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = displayModel,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "▾",
+                                    style = MaterialTheme.typography.titleSmall,
+                                )
+                            }
                         }
                     },
                 )
