@@ -16,7 +16,7 @@ use crate::domain::conversation::{
     MessageRecord, MessageRole, ToolCallRecord, ToolCallStatus, TurnEvent, TurnObserver, TurnUsage,
     UrlCitation,
 };
-use crate::domain::memory::format_memories_section;
+use crate::domain::memory::{MemoryItem, format_memories_section};
 use crate::domain::model::ModelSpec;
 use crate::domain::skill::{Skill, compose_system_prompt};
 use crate::domain::tool::{
@@ -26,8 +26,8 @@ use crate::domain::tool::{
 use crate::error::CoreError;
 use crate::oauth::OAuthManager;
 use crate::openrouter::{
-    AssembledToolCall, ChatTurnMessage, FunctionToolDef, OpenRouterClient, ServerWebSearchParams,
-    StreamDelta,
+    AssembledToolCall, ChatRoundRequest, ChatTurnMessage, FunctionToolDef, OpenRouterClient,
+    ServerWebSearchParams, StreamDelta,
 };
 use crate::storage::Storage;
 
@@ -50,11 +50,13 @@ pub(crate) struct TurnContext {
     pub allow_local_http_for_test: bool,
 }
 
-#[allow(clippy::large_enum_variant)]
 #[derive(Clone)]
 enum ResolvedTool {
     Meta(MetaTool),
-    Skill { skill_id: String, spec: ToolSpec },
+    Skill {
+        skill_id: String,
+        spec: Box<ToolSpec>,
+    },
 }
 
 /// Runs a single user turn end-to-end inside an isolated Tokio task:
@@ -89,71 +91,25 @@ pub(crate) async fn run_agent_turn(mut ctx: TurnContext) {
                 return;
             }
         };
-        let memory_section = format_memories_section(&memories);
-
-        let mut base_sections: Vec<&str> = Vec::new();
-        if ctx.model.capabilities.supports_tools {
-            base_sections.push(BASE_AGENT_SYSTEM_GUIDANCE);
-        }
-        if let Some(section) = memory_section.as_deref() {
-            base_sections.push(section);
-        }
-        let base_guidance = if base_sections.is_empty() {
-            None
-        } else {
-            Some(base_sections.join("\n\n"))
-        };
-        let system_prompt = compose_system_prompt(base_guidance.as_deref(), &active_skills);
+        let supports_tools = ctx.model.capabilities.supports_tools;
+        let system_prompt = compose_round_system_prompt(supports_tools, &memories, &active_skills);
         let server_web_search = resolve_server_web_search(ctx.web_search, &active_skills);
-
-        let mut tool_lookup: HashMap<String, ResolvedTool> = HashMap::new();
-        let mut advertised_client_tools: Vec<FunctionToolDef> = Vec::new();
-        if ctx.model.capabilities.supports_tools {
-            for (meta_tool, def) in meta_tool_defs() {
-                tool_lookup.insert(def.name.clone(), ResolvedTool::Meta(meta_tool));
-                advertised_client_tools.push(def);
-            }
-            if ctx.web_search.mode == WebSearchMode::ClientDuckDuckGo {
-                let ws_tool = ToolSpec::client_web_search(ctx.web_search.max_results);
-                advertised_client_tools.push(function_tool_def(&ws_tool));
-                tool_lookup.insert(
-                    ws_tool.name.clone(),
-                    ResolvedTool::Skill {
-                        skill_id: "builtin-web-search".to_owned(),
-                        spec: ws_tool,
-                    },
-                );
-            }
-            for skill in &active_skills {
-                for tool in &skill.tools {
-                    if !tool.is_client_executed() {
-                        continue;
-                    }
-                    if !tool_lookup.contains_key(&tool.name) {
-                        tool_lookup.insert(
-                            tool.name.clone(),
-                            ResolvedTool::Skill {
-                                skill_id: skill.id.clone(),
-                                spec: tool.clone(),
-                            },
-                        );
-                        advertised_client_tools.push(function_tool_def(tool));
-                    }
-                }
-            }
-        }
+        let (tool_lookup, advertised_client_tools) =
+            build_round_tools(supports_tools, ctx.web_search, &active_skills);
 
         let observer_ref = Arc::clone(&ctx.observer);
         let mut round_emitted_text = false;
         let round_res = ctx
             .client
             .stream_chat_round(
-                &ctx.api_key,
-                &ctx.model.id,
-                system_prompt.as_deref(),
-                &working_history,
-                &advertised_client_tools,
-                server_web_search,
+                ChatRoundRequest {
+                    api_key: &ctx.api_key,
+                    model_id: &ctx.model.id,
+                    system_prompt: system_prompt.as_deref(),
+                    history: &working_history,
+                    client_tools: &advertised_client_tools,
+                    server_web_search,
+                },
                 &ctx.cancel,
                 |delta| match delta {
                     StreamDelta::Text(t) => {
@@ -275,57 +231,19 @@ pub(crate) async fn run_agent_turn(mut ctx: TurnContext) {
                         &mut working_history,
                     );
                 }
-                Some(ResolvedTool::Skill {
-                    skill_id,
-                    spec: tool_spec,
-                }) => {
-                    ctx.observer.on_event(TurnEvent::ToolCallStarted {
-                        call_id: call.call_id.clone(),
-                        skill_id: skill_id.clone(),
-                        tool_name: call.tool_name.clone(),
-                        arguments_json: call.arguments_json.clone(),
-                    });
-
-                    if tool_spec.approval == ApprovalPolicy::ConfirmEachTime {
-                        let Some(decision) =
-                            request_approval(&ctx, &call, &skill_id, None).await
-                        else {
-                            ctx.observer.on_event(TurnEvent::TurnCancelled);
-                            return;
-                        };
-                        if decision == ApprovalDecision::Deny {
-                            finish_tool_call(
-                                &ctx,
-                                &call,
-                                skill_id,
-                                ToolCallStatus::DeniedByUser,
-                                "Tool execution was denied by the user.".to_owned(),
-                                &mut all_tool_records,
-                                &mut working_history,
-                            );
-                            continue;
-                        }
-                    }
-
-                    let exec_fut = ctx.dispatcher.execute(&tool_spec, &call.arguments_json);
-                    let exec_res = tokio::select! {
-                        _ = ctx.cancel.cancelled() => {
-                            ctx.observer.on_event(TurnEvent::TurnCancelled);
-                            return;
-                        }
-                        res = exec_fut => res,
-                    };
-
-                    let (status, output_str) = match exec_res {
-                        Ok(out) => (ToolCallStatus::Succeeded, out),
-                        Err(err) => (ToolCallStatus::Failed, format!("Tool error: {err}")),
+                Some(ResolvedTool::Skill { skill_id, spec }) => {
+                    let Some((status, output)) =
+                        execute_skill_tool_call(&ctx, &call, &skill_id, &spec).await
+                    else {
+                        ctx.observer.on_event(TurnEvent::TurnCancelled);
+                        return;
                     };
                     finish_tool_call(
                         &ctx,
                         &call,
                         skill_id,
                         status,
-                        output_str,
+                        output,
                         &mut all_tool_records,
                         &mut working_history,
                     );
@@ -345,6 +263,108 @@ pub(crate) async fn run_agent_turn(mut ctx: TurnContext) {
             }
         }
     }
+}
+
+fn compose_round_system_prompt(
+    supports_tools: bool,
+    memories: &[MemoryItem],
+    active_skills: &[Skill],
+) -> Option<String> {
+    let memory_section = format_memories_section(memories);
+    let mut base_sections: Vec<&str> = Vec::new();
+    if supports_tools {
+        base_sections.push(BASE_AGENT_SYSTEM_GUIDANCE);
+    }
+    if let Some(section) = memory_section.as_deref() {
+        base_sections.push(section);
+    }
+    let base_guidance = if base_sections.is_empty() {
+        None
+    } else {
+        Some(base_sections.join("\n\n"))
+    };
+    compose_system_prompt(base_guidance.as_deref(), active_skills)
+}
+
+fn build_round_tools(
+    supports_tools: bool,
+    web_search: WebSearchConfig,
+    active_skills: &[Skill],
+) -> (HashMap<String, ResolvedTool>, Vec<FunctionToolDef>) {
+    let mut tool_lookup: HashMap<String, ResolvedTool> = HashMap::new();
+    let mut advertised_client_tools: Vec<FunctionToolDef> = Vec::new();
+    if supports_tools {
+        for (meta_tool, def) in meta_tool_defs() {
+            tool_lookup.insert(def.name.clone(), ResolvedTool::Meta(meta_tool));
+            advertised_client_tools.push(def);
+        }
+        if web_search.mode == WebSearchMode::ClientDuckDuckGo {
+            let ws_tool = ToolSpec::client_web_search(web_search.max_results);
+            advertised_client_tools.push(function_tool_def(&ws_tool));
+            tool_lookup.insert(
+                ws_tool.name.clone(),
+                ResolvedTool::Skill {
+                    skill_id: "builtin-web-search".to_owned(),
+                    spec: Box::new(ws_tool),
+                },
+            );
+        }
+        for skill in active_skills {
+            for tool in &skill.tools {
+                if !tool.is_client_executed() {
+                    continue;
+                }
+                if !tool_lookup.contains_key(&tool.name) {
+                    tool_lookup.insert(
+                        tool.name.clone(),
+                        ResolvedTool::Skill {
+                            skill_id: skill.id.clone(),
+                            spec: Box::new(tool.clone()),
+                        },
+                    );
+                    advertised_client_tools.push(function_tool_def(tool));
+                }
+            }
+        }
+    }
+    (tool_lookup, advertised_client_tools)
+}
+
+/// Executes a client tool after optional per-call approval.
+/// Returns `None` only when the turn was cooperatively cancelled while awaiting approval or execution.
+async fn execute_skill_tool_call(
+    ctx: &TurnContext,
+    call: &AssembledToolCall,
+    skill_id: &str,
+    tool_spec: &ToolSpec,
+) -> Option<(ToolCallStatus, String)> {
+    ctx.observer.on_event(TurnEvent::ToolCallStarted {
+        call_id: call.call_id.clone(),
+        skill_id: skill_id.to_owned(),
+        tool_name: call.tool_name.clone(),
+        arguments_json: call.arguments_json.clone(),
+    });
+
+    if tool_spec.approval == ApprovalPolicy::ConfirmEachTime {
+        let decision = request_approval(ctx, call, skill_id, None).await?;
+        if decision == ApprovalDecision::Deny {
+            return Some((
+                ToolCallStatus::DeniedByUser,
+                "Tool execution was denied by the user.".to_owned(),
+            ));
+        }
+    }
+
+    let exec_fut = ctx.dispatcher.execute(tool_spec, &call.arguments_json);
+    let exec_res = tokio::select! {
+        _ = ctx.cancel.cancelled() => return None,
+        res = exec_fut => res,
+    };
+
+    Some(match exec_res {
+        Ok(out) => (ToolCallStatus::Succeeded, out),
+        Err(err) => (ToolCallStatus::Failed, format!("Tool error: {err}")),
+    })
 }
 
 fn function_tool_def(spec: &ToolSpec) -> FunctionToolDef {

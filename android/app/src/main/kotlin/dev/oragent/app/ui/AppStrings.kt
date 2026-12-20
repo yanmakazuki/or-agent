@@ -24,7 +24,6 @@ interface AppStrings {
     val noModelSelected: String
     fun apiKeyLabel(maskedHint: String?): String
     fun googleWorkspaceLabel(connected: Boolean): String
-    val settings: String
     val language: String
     val theme: String
     val languageJapanese: String
@@ -53,13 +52,11 @@ interface AppStrings {
     val webSearchOpenRouterNative: String
     val webSearchOpenRouterPerplexity: String
     val webSearchLocalDdg: String
-    val webSearchChipOff: String
     fun webSearchChipOpenRouter(engine: String): String
     val webSearchChipDdg: String
     fun webSearchXSearchToggle(enabled: Boolean): String
     fun skillsActive(count: Int): String
     val selectSkills: String
-    val attachImage: String
     val removeImageDesc: String
     val imageLimitReached: String
     val imageLoadFailed: String
@@ -69,8 +66,6 @@ interface AppStrings {
 
     // Messages
     val generatingResponse: String
-    val reasoningExpanded: String
-    val reasoningCollapsed: String
     fun toolsExpanded(count: Int): String
     fun toolsCollapsed(count: Int): String
     fun toolsRunning(count: Int): String
@@ -195,7 +190,6 @@ object JapaneseStrings : AppStrings {
         if (maskedHint != null) "APIキー設定 ($maskedHint)" else "OpenRouter APIキーを設定"
     override fun googleWorkspaceLabel(connected: Boolean) =
         if (connected) "Google Workspace 連携済み ✓" else "Google Workspace 連携"
-    override val settings = "設定"
     override val language = "言語"
     override val theme = "テーマ"
     override val languageJapanese = "日本語"
@@ -226,14 +220,12 @@ object JapaneseStrings : AppStrings {
     override val webSearchOpenRouterNative = "OpenRouter検索 (Native Provider)"
     override val webSearchOpenRouterPerplexity = "OpenRouter検索 (Perplexity)"
     override val webSearchLocalDdg = "ローカル検索 (DuckDuckGo / 追加料金なし)"
-    override val webSearchChipOff = "Web検索: OFF"
     override fun webSearchChipOpenRouter(engine: String) = "Web検索: OR ($engine)"
     override val webSearchChipDdg = "Web検索: DDG"
     override fun webSearchXSearchToggle(enabled: Boolean) =
         if (enabled) "✓ X検索を含む (Grok向け)" else "X検索を含む (Grok向け)"
     override fun skillsActive(count: Int) = "スキル ($count) 有効"
     override val selectSkills = "スキル"
-    override val attachImage = "＋ 画像"
     override val removeImageDesc = "画像を削除"
     override val imageLimitReached = "画像は1回あたり最大4枚まで添付できます。"
     override val imageLoadFailed = "画像を読み込めませんでした。"
@@ -242,8 +234,6 @@ object JapaneseStrings : AppStrings {
     override val stop = "停止"
 
     override val generatingResponse = "応答を生成中…"
-    override val reasoningExpanded = "▼ 思考過程 (Reasoning)"
-    override val reasoningCollapsed = "▶ 思考過程を表示"
     override fun toolsExpanded(count: Int) = "⚡ ${count}件のアクションを実行済み ▾"
     override fun toolsCollapsed(count: Int) = "⚡ ${count}件のアクションを実行済み ▸"
     override fun toolsRunning(count: Int) = "⚡ ${count}件のアクションを実行中 ▸"
@@ -391,7 +381,6 @@ object EnglishStrings : AppStrings {
         if (maskedHint != null) "API key ($maskedHint)" else "Set OpenRouter API key"
     override fun googleWorkspaceLabel(connected: Boolean) =
         if (connected) "Google Workspace Connected ✓" else "Google Workspace Auth"
-    override val settings = "Settings"
     override val language = "Language"
     override val theme = "Theme"
     override val languageJapanese = "日本語"
@@ -422,14 +411,12 @@ object EnglishStrings : AppStrings {
     override val webSearchOpenRouterNative = "OpenRouter Search (Native Provider)"
     override val webSearchOpenRouterPerplexity = "OpenRouter Search (Perplexity)"
     override val webSearchLocalDdg = "Local Search (DuckDuckGo / no extra fee)"
-    override val webSearchChipOff = "Search: OFF"
     override fun webSearchChipOpenRouter(engine: String) = "Web search: OR ($engine)"
     override val webSearchChipDdg = "Web search: DDG"
     override fun webSearchXSearchToggle(enabled: Boolean) =
         if (enabled) "✓ Include X search (Grok)" else "Include X search (Grok)"
     override fun skillsActive(count: Int) = "Skills ($count) active"
     override val selectSkills = "Skills"
-    override val attachImage = "＋ Image"
     override val removeImageDesc = "Remove image"
     override val imageLimitReached = "You can attach up to 4 images per message."
     override val imageLoadFailed = "Failed to load the selected image."
@@ -438,8 +425,6 @@ object EnglishStrings : AppStrings {
     override val stop = "Stop"
 
     override val generatingResponse = "Generating response…"
-    override val reasoningExpanded = "▼ Reasoning"
-    override val reasoningCollapsed = "▶ Show reasoning"
     override fun toolsExpanded(count: Int) = "⚡ $count actions completed ▾"
     override fun toolsCollapsed(count: Int) = "⚡ $count actions completed ▸"
     override fun toolsRunning(count: Int) = "⚡ Running $count actions ▸"

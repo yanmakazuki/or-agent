@@ -14,7 +14,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
 import uniffi.or_core.ActiveTurn
 import uniffi.or_core.ApprovalDecision
@@ -99,6 +98,7 @@ class ChatViewModel(
         locationProvider = locationProvider,
     )
 
+    @Volatile
     private var activeTurn: ActiveTurn? = null
     private val turnGeneration = AtomicLong(0L)
 
@@ -128,8 +128,8 @@ class ChatViewModel(
         onSuccess: (T) -> Unit,
         onFailure: ((Throwable) -> Unit)? = null,
     ) {
-        viewModelScope.launch(Dispatchers.IO) {
-            runCatching { block() }
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { runCatching { block() } }
                 .onSuccess(onSuccess)
                 .onFailure { err ->
                     if (onFailure != null) {
@@ -139,6 +139,20 @@ class ChatViewModel(
                     }
                 }
         }
+    }
+
+    private fun mutateActiveConversation(mutate: (String) -> ConversationDetail) {
+        val convId = _uiState.value.conversation?.id ?: return
+        launchCore(
+            block = {
+                val detail = mutate(convId)
+                val convs = engine.listConversations()
+                detail to convs
+            },
+            onSuccess = { (detail, convs) ->
+                _uiState.update { it.copy(conversation = detail, conversations = convs) }
+            },
+        )
     }
 
     init {
@@ -401,17 +415,7 @@ class ChatViewModel(
     }
 
     fun selectModel(modelId: String) {
-        val convId = _uiState.value.conversation?.id ?: return
-        launchCore(
-            block = {
-                val detail = engine.setConversationModel(convId, modelId)
-                val convs = engine.listConversations()
-                detail to convs
-            },
-            onSuccess = { (detail, convs) ->
-                _uiState.update { it.copy(conversation = detail, conversations = convs) }
-            },
-        )
+        mutateActiveConversation { convId -> engine.setConversationModel(convId, modelId) }
     }
 
     // --- Conversations ---
@@ -488,17 +492,7 @@ class ChatViewModel(
     // --- Skills & Templates & Web Search ---
 
     fun toggleSkill(skillId: String, enabled: Boolean) {
-        val convId = _uiState.value.conversation?.id ?: return
-        launchCore(
-            block = {
-                val detail = engine.setSkillEnabled(convId, skillId, enabled)
-                val convs = engine.listConversations()
-                detail to convs
-            },
-            onSuccess = { (detail, convs) ->
-                _uiState.update { it.copy(conversation = detail, conversations = convs) }
-            },
-        )
+        mutateActiveConversation { convId -> engine.setSkillEnabled(convId, skillId, enabled) }
     }
 
     fun inspectSkill(skillId: String?) {
@@ -556,17 +550,7 @@ class ChatViewModel(
     }
 
     fun updateWebSearch(config: WebSearchConfig) {
-        val convId = _uiState.value.conversation?.id ?: return
-        launchCore(
-            block = {
-                val detail = engine.setConversationWebSearch(convId, config)
-                val convs = engine.listConversations()
-                detail to convs
-            },
-            onSuccess = { (detail, convs) ->
-                _uiState.update { it.copy(conversation = detail, conversations = convs) }
-            },
-        )
+        mutateActiveConversation { convId -> engine.setConversationWebSearch(convId, config) }
     }
 
     // --- Memory ---
@@ -625,7 +609,7 @@ class ChatViewModel(
 
         launchCore(
             block = {
-                engine.startTurn(
+                val turn = engine.startTurn(
                     conversationId = convId,
                     userPrompt = trimmed,
                     images = imagesToSend,
@@ -635,17 +619,23 @@ class ChatViewModel(
                         }
                     },
                 )
-            },
-            onSuccess = { turn ->
                 if (turnId != turnGeneration.get()) {
                     runCatching { turn.cancel() }
+                    return@launchCore null
+                }
+                val detail = runCatching { engine.getConversation(convId) }.getOrNull()
+                turn to detail
+            },
+            onSuccess = { result ->
+                if (result == null) return@launchCore
+                val (turn, detail) = result
+                if (turnId != turnGeneration.get()) {
+                    viewModelScope.launch(Dispatchers.IO) { runCatching { turn.cancel() } }
                     return@launchCore
                 }
                 activeTurn = turn
-                runCatching { engine.getConversation(convId) }.onSuccess { detail ->
-                    if (turnId == turnGeneration.get() && _uiState.value.conversation?.id == convId) {
-                        _uiState.update { it.copy(conversation = detail) }
-                    }
+                if (detail != null && _uiState.value.conversation?.id == convId) {
+                    _uiState.update { it.copy(conversation = detail) }
                 }
             },
             onFailure = { err ->
@@ -662,21 +652,19 @@ class ChatViewModel(
         )
     }
 
+    private inline fun updateStreaming(crossinline transform: (StreamingTurnState) -> StreamingTurnState) {
+        _uiState.update { state ->
+            val streaming = state.streaming ?: return@update state
+            state.copy(streaming = transform(streaming))
+        }
+    }
+
     private fun handleTurnEvent(turnId: Long, convId: String, event: TurnEvent) {
         if (turnId != turnGeneration.get() || _uiState.value.conversation?.id != convId) return
         when (event) {
-            is TurnEvent.TextDelta -> _uiState.update { state ->
-                val streaming = state.streaming ?: return@update state
-                state.copy(streaming = streaming.copy(text = streaming.text + event.delta))
-            }
-            is TurnEvent.ReasoningDelta -> _uiState.update { state ->
-                val streaming = state.streaming ?: return@update state
-                state.copy(streaming = streaming.copy(reasoning = streaming.reasoning + event.delta))
-            }
-            is TurnEvent.CitationsUpdated -> _uiState.update { state ->
-                val streaming = state.streaming ?: return@update state
-                state.copy(streaming = streaming.copy(citations = event.citations))
-            }
+            is TurnEvent.TextDelta -> updateStreaming { it.copy(text = it.text + event.delta) }
+            is TurnEvent.ReasoningDelta -> updateStreaming { it.copy(reasoning = it.reasoning + event.delta) }
+            is TurnEvent.CitationsUpdated -> updateStreaming { it.copy(citations = event.citations) }
             is TurnEvent.SkillsUpdated -> {
                 viewModelScope.launch(Dispatchers.IO) {
                     val allSkills = runCatching { engine.listSkills() }.getOrNull()
@@ -704,8 +692,7 @@ class ChatViewModel(
                     }
                 }
             }
-            is TurnEvent.ToolCallStarted -> _uiState.update { state ->
-                val streaming = state.streaming ?: return@update state
+            is TurnEvent.ToolCallStarted -> updateStreaming { streaming ->
                 val running = ToolCallRecord(
                     callId = event.callId,
                     skillId = event.skillId,
@@ -714,24 +701,20 @@ class ChatViewModel(
                     output = null,
                     status = ToolCallStatus.RUNNING,
                 )
-                state.copy(streaming = streaming.copy(toolCalls = streaming.toolCalls + running))
+                streaming.copy(toolCalls = streaming.toolCalls + running)
             }
-            is TurnEvent.ToolApprovalNeeded -> _uiState.update { state ->
-                val streaming = state.streaming ?: return@update state
+            is TurnEvent.ToolApprovalNeeded -> updateStreaming { streaming ->
                 val updatedCalls = streaming.toolCalls.map { tc ->
                     if (tc.callId == event.request.callId) {
                         tc.copy(status = ToolCallStatus.AWAITING_APPROVAL)
                     } else tc
                 }
-                state.copy(
-                    streaming = streaming.copy(
-                        toolCalls = updatedCalls,
-                        pendingApproval = event.request,
-                    )
+                streaming.copy(
+                    toolCalls = updatedCalls,
+                    pendingApproval = event.request,
                 )
             }
-            is TurnEvent.ToolCallFinished -> _uiState.update { state ->
-                val streaming = state.streaming ?: return@update state
+            is TurnEvent.ToolCallFinished -> updateStreaming { streaming ->
                 val replaced = streaming.toolCalls.map { tc ->
                     if (tc.callId == event.record.callId) event.record else tc
                 }
@@ -740,7 +723,7 @@ class ChatViewModel(
                 } else {
                     replaced + event.record
                 }
-                state.copy(streaming = streaming.copy(toolCalls = nextList))
+                streaming.copy(toolCalls = nextList)
             }
             is TurnEvent.TurnCompleted -> {
                 viewModelScope.launch(Dispatchers.IO) {

@@ -485,17 +485,7 @@ impl Storage {
         conversation_id: &str,
     ) -> CoreResult<ConversationSummary> {
         let conn = self.lock_conn()?;
-        conn.query_row(
-            "SELECT id, title, model_id, active_skill_ids_json, web_search_json, updated_at_ms
-             FROM conversations
-             WHERE id = ?1",
-            params![conversation_id],
-            Self::decode_conversation_row,
-        )
-        .optional()?
-        .ok_or_else(|| CoreError::ConversationNotFound {
-            conversation_id: conversation_id.to_owned(),
-        })
+        query_conversation_meta(&conn, conversation_id)
     }
 
     fn decode_conversation_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ConversationSummary> {
@@ -577,18 +567,7 @@ impl Storage {
     ) -> CoreResult<ConversationSummary> {
         let mut conn = self.lock_conn()?;
         let tx = conn.transaction()?;
-        let current = tx
-            .query_row(
-                "SELECT id, title, model_id, active_skill_ids_json, web_search_json, updated_at_ms
-                 FROM conversations
-                 WHERE id = ?1",
-                params![conversation_id],
-                Self::decode_conversation_row,
-            )
-            .optional()?
-            .ok_or_else(|| CoreError::ConversationNotFound {
-                conversation_id: conversation_id.to_owned(),
-            })?;
+        let current = query_conversation_meta(&tx, conversation_id)?;
         let next_model = model_id
             .map(str::to_owned)
             .unwrap_or_else(|| current.model_id.clone());
@@ -819,6 +798,23 @@ impl Storage {
         conn.execute("DELETE FROM memories", [])?;
         Ok(())
     }
+}
+
+fn query_conversation_meta(
+    conn: &Connection,
+    conversation_id: &str,
+) -> CoreResult<ConversationSummary> {
+    conn.query_row(
+        "SELECT id, title, model_id, active_skill_ids_json, web_search_json, updated_at_ms
+         FROM conversations
+         WHERE id = ?1",
+        params![conversation_id],
+        Storage::decode_conversation_row,
+    )
+    .optional()?
+    .ok_or_else(|| CoreError::ConversationNotFound {
+        conversation_id: conversation_id.to_owned(),
+    })
 }
 
 fn derive_title_from_prompt(prompt: &str) -> String {

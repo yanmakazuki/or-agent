@@ -291,7 +291,9 @@ fun ComposerBar(
                     if (isGenerating) {
                         FilledIconButton(
                             onClick = onCancel,
-                            modifier = Modifier.size(42.dp),
+                            modifier = Modifier
+                                .size(42.dp)
+                                .semantics { contentDescription = strings.stop },
                             colors = IconButtonDefaults.filledIconButtonColors(
                                 containerColor = colorScheme.error,
                                 contentColor = colorScheme.onError,
@@ -303,7 +305,9 @@ fun ComposerBar(
                         FilledIconButton(
                             onClick = onSend,
                             enabled = prompt.isNotBlank() || pendingImages.isNotEmpty(),
-                            modifier = Modifier.size(42.dp),
+                            modifier = Modifier
+                                .size(42.dp)
+                                .semantics { contentDescription = strings.send },
                             colors = IconButtonDefaults.filledIconButtonColors(
                                 containerColor = colorScheme.primary,
                                 contentColor = colorScheme.onPrimary,
@@ -411,7 +415,7 @@ private fun PendingImageThumbnail(
 
 private fun formatWebSearchLabel(config: WebSearchConfig, strings: AppStrings): String {
     return when (config.mode) {
-        WebSearchMode.DISABLED -> strings.webSearchChipOff
+        WebSearchMode.DISABLED -> strings.webSearchOff
         WebSearchMode.OPEN_ROUTER_SERVER -> {
             val eng = when (config.engine) {
                 WebSearchEngine.AUTO -> "Auto"

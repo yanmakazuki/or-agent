@@ -39,8 +39,8 @@ const DRIVE_READONLY_SCOPE: &str = "https://www.googleapis.com/auth/drive.readon
 /// Default Google Workspace scopes requested when signing in from Settings.
 pub fn default_workspace_scopes() -> Vec<String> {
     vec![
-        "https://www.googleapis.com/auth/calendar".to_owned(),
-        "https://www.googleapis.com/auth/drive.readonly".to_owned(),
+        CALENDAR_FULL_SCOPE.to_owned(),
+        DRIVE_READONLY_SCOPE.to_owned(),
     ]
 }
 
@@ -608,8 +608,12 @@ impl OAuthManager {
         validate_ascii_token(&raw)
     }
 
-    fn load_client_config(&self) -> CoreResult<Option<GoogleOAuthClientConfig>> {
-        let Some(raw) = self.secrets.get_secret(SECRET_KEY_GOOGLE_CLIENT.to_owned())? else {
+    fn load_json_secret<T: serde::de::DeserializeOwned>(
+        &self,
+        key: &str,
+        label: &str,
+    ) -> CoreResult<Option<T>> {
+        let Some(raw) = self.secrets.get_secret(key.to_owned())? else {
             return Ok(None);
         };
         if raw.trim().is_empty() {
@@ -618,22 +622,16 @@ impl OAuthManager {
         serde_json::from_str(&raw)
             .map(Some)
             .map_err(|e| CoreError::OAuth {
-                reason: format!("corrupt Google OAuth client config: {e}"),
+                reason: format!("corrupt {label}: {e}"),
             })
     }
 
+    fn load_client_config(&self) -> CoreResult<Option<GoogleOAuthClientConfig>> {
+        self.load_json_secret(SECRET_KEY_GOOGLE_CLIENT, "Google OAuth client config")
+    }
+
     fn load_tokens(&self) -> CoreResult<Option<StoredGoogleTokens>> {
-        let Some(raw) = self.secrets.get_secret(SECRET_KEY_GOOGLE_TOKENS.to_owned())? else {
-            return Ok(None);
-        };
-        if raw.trim().is_empty() {
-            return Ok(None);
-        }
-        serde_json::from_str(&raw)
-            .map(Some)
-            .map_err(|e| CoreError::OAuth {
-                reason: format!("corrupt Google OAuth token record: {e}"),
-            })
+        self.load_json_secret(SECRET_KEY_GOOGLE_TOKENS, "Google OAuth token record")
     }
 
     fn store_tokens(&self, tokens: &StoredGoogleTokens) -> CoreResult<()> {

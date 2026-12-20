@@ -164,6 +164,16 @@ pub(crate) struct FunctionToolDef {
     pub parameters_json_schema: String,
 }
 
+/// Parameters for one streamed `/chat/completions` round.
+pub(crate) struct ChatRoundRequest<'a> {
+    pub api_key: &'a str,
+    pub model_id: &'a str,
+    pub system_prompt: Option<&'a str>,
+    pub history: &'a [ChatTurnMessage],
+    pub client_tools: &'a [FunctionToolDef],
+    pub server_web_search: Option<ServerWebSearchParams>,
+}
+
 /// Per-chunk callback invoked while reading SSE lines from OpenRouter.
 pub(crate) enum StreamDelta {
     Text(String),
@@ -211,12 +221,12 @@ impl OpenRouterClient {
             .send()
             .await
             .map_err(|e| CoreError::Network {
-                reason: e.to_string(),
+                reason: format_reqwest_error(&e),
             })?;
 
         let status = resp.status();
         let body_text = resp.text().await.map_err(|e| CoreError::Network {
-            reason: e.to_string(),
+            reason: format_reqwest_error(&e),
         })?;
 
         if !status.is_success() {
@@ -240,34 +250,28 @@ impl OpenRouterClient {
     }
 
     /// Stream one chat completion round (`stream: true`) and stitch fragmented tool-call arguments.
-    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn stream_chat_round<F>(
         &self,
-        api_key: &str,
-        model_id: &str,
-        system_prompt: Option<&str>,
-        history: &[ChatTurnMessage],
-        client_tools: &[FunctionToolDef],
-        server_web_search: Option<ServerWebSearchParams>,
+        req: ChatRoundRequest<'_>,
         cancel: &CancellationToken,
         mut on_delta: F,
     ) -> CoreResult<StreamedModelRound>
     where
         F: FnMut(StreamDelta) + Send,
     {
-        let mut wire_messages = Vec::with_capacity(history.len() + 1);
-        if let Some(sys) = system_prompt.map(str::trim).filter(|s| !s.is_empty()) {
+        let mut wire_messages = Vec::with_capacity(req.history.len() + 1);
+        if let Some(sys) = req.system_prompt.map(str::trim).filter(|s| !s.is_empty()) {
             wire_messages.push(json!({
                 "role": "system",
                 "content": sys,
             }));
         }
-        for msg in history {
+        for msg in req.history {
             wire_messages.push(msg.to_wire_json());
         }
 
         let mut wire_tools: Vec<Value> = Vec::new();
-        if let Some(ws) = server_web_search {
+        if let Some(ws) = req.server_web_search {
             let mut params = json!({
                 "engine": ws.engine.as_openrouter_str(),
                 "max_results": ws.max_results.clamp(1, 20),
@@ -280,7 +284,7 @@ impl OpenRouterClient {
                 "parameters": params,
             }));
         }
-        for tool in client_tools {
+        for tool in req.client_tools {
             let params_val: Value = serde_json::from_str(&tool.parameters_json_schema)
                 .unwrap_or_else(|_| json!({"type": "object", "properties": {}}));
             wire_tools.push(json!({
@@ -294,7 +298,7 @@ impl OpenRouterClient {
         }
 
         let mut payload = json!({
-            "model": model_id,
+            "model": req.model_id,
             "messages": wire_messages,
             "stream": true,
             "stream_options": {
@@ -307,7 +311,7 @@ impl OpenRouterClient {
 
         let url = format!("{}/chat/completions", self.base_url);
         let send_fut = self
-            .apply_common_headers(self.http.post(&url), Some(api_key))
+            .apply_common_headers(self.http.post(&url), Some(req.api_key))
             .json(&payload)
             .send();
 
