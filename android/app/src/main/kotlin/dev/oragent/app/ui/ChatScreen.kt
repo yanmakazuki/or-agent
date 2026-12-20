@@ -286,7 +286,9 @@ fun ChatScreen(viewModel: ChatViewModel, strings: AppStrings) {
             strings = strings,
             onSignInPkce = { clientId, clientSecret ->
                 viewModel.startGoogleOAuthPkce(clientId, clientSecret) { authUrl ->
-                    runCatching { uriHandler.openUri(authUrl) }
+                    if (isSafeOAuthUrl(authUrl)) {
+                        runCatching { uriHandler.openUri(authUrl) }
+                    }
                 }
             },
             onSaveManualToken = viewModel::saveGoogleManualToken,

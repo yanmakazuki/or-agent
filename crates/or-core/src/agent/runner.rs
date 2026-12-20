@@ -45,6 +45,7 @@ pub(crate) struct TurnContext {
     pub cancel: CancellationToken,
     pub approvals: Arc<PendingApprovals>,
     pub working_history: Vec<ChatTurnMessage>,
+    pub allow_local_http_for_test: bool,
 }
 
 #[allow(clippy::large_enum_variant)]
@@ -388,7 +389,8 @@ async fn handle_meta_tool_call(
         }
         MetaTool::SkillInstall => {
             // Validate SKILL.md BEFORE prompting the user so syntax errors return straight to the model.
-            let prepared = match prepare_skill_install(&call.arguments_json) {
+            let prepared =
+                match prepare_skill_install(&call.arguments_json, ctx.allow_local_http_for_test) {
                 Ok(p) => p,
                 Err(err) => {
                     return Some((

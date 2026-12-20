@@ -4,6 +4,21 @@ use serde::{Deserialize, Serialize};
 
 use crate::domain::tool::{HttpAuth, ToolKind, ToolSpec};
 use crate::error::{CoreError, CoreResult};
+use crate::security::{escape_html, validate_http_tool_config};
+
+/// Maximum accepted `SKILL.md` document size (bytes) to bound YAML payloads.
+pub const MAX_SKILL_DOCUMENT_BYTES: usize = 64 * 1024;
+
+/// Tool names that cannot be declared by skills because they collide with built-ins/meta-tools.
+const RESERVED_TOOL_NAMES: &[&str] = &[
+    "skill_catalog",
+    "skill_install",
+    "skill_set_enabled",
+    "web_search",
+];
+
+/// Bundled skill IDs that may never be overwritten by chat-driven installation.
+pub(crate) const BUNDLED_SKILL_IDS: &[&str] = &["web-research"];
 
 /// Full skill definition combining `SKILL.md` system instructions with executable tool bindings.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
@@ -197,7 +212,30 @@ pub fn installable_skill_templates() -> Vec<SkillTemplateInfo> {
 }
 
 /// Parse a `SKILL.md` document (YAML frontmatter delimited by `---` + Markdown instructions body).
+/// Production callers enforce strict transport and host policy for HTTP tools.
 pub fn parse_skill_markdown(raw_markdown: &str, source: SkillSource) -> CoreResult<Skill> {
+    parse_skill_markdown_with_options(raw_markdown, source, false)
+}
+
+/// Test-only parser that permits loopback HTTP tool endpoints.
+#[doc(hidden)]
+pub fn parse_skill_markdown_for_test(raw_markdown: &str, source: SkillSource) -> CoreResult<Skill> {
+    parse_skill_markdown_with_options(raw_markdown, source, true)
+}
+
+pub(crate) fn parse_skill_markdown_with_options(
+    raw_markdown: &str,
+    source: SkillSource,
+    allow_local_http_for_test: bool,
+) -> CoreResult<Skill> {
+    if raw_markdown.len() > MAX_SKILL_DOCUMENT_BYTES {
+        return Err(CoreError::InvalidSkillFormat {
+            reason: format!(
+                "SKILL.md exceeds maximum size of {MAX_SKILL_DOCUMENT_BYTES} bytes"
+            ),
+        });
+    }
+
     let normalized = raw_markdown.replace("\r\n", "\n");
     let trimmed = normalized.trim_start();
     let Some(after_open) = trimmed.strip_prefix("---\n") else {
@@ -228,6 +266,13 @@ pub fn parse_skill_markdown(raw_markdown: &str, source: SkillSource) -> CoreResu
             reason: "`id` and `name` must not be empty".to_owned(),
         });
     }
+    if !is_valid_skill_id(&id) {
+        return Err(CoreError::InvalidSkillFormat {
+            reason: format!(
+                "invalid skill id '{id}': must start with an ASCII lowercase letter or digit and contain only lowercase letters, digits, '-' or '_' (max 64 chars)"
+            ),
+        });
+    }
 
     let mut seen_tools = HashSet::new();
     let mut validated_tools = Vec::with_capacity(frontmatter.tools.len());
@@ -238,10 +283,32 @@ pub fn parse_skill_markdown(raw_markdown: &str, source: SkillSource) -> CoreResu
                 reason: format!("skill '{id}' contains a tool with an empty name"),
             });
         }
+        if !is_valid_tool_name(&tool_name) {
+            return Err(CoreError::InvalidSkillFormat {
+                reason: format!(
+                    "invalid tool name '{tool_name}': must start with an ASCII letter or '_' and contain only ASCII alphanumerics, '-' or '_' (max 64 chars)"
+                ),
+            });
+        }
+        if RESERVED_TOOL_NAMES
+            .iter()
+            .any(|reserved| reserved.eq_ignore_ascii_case(&tool_name))
+        {
+            return Err(CoreError::InvalidSkillFormat {
+                reason: format!("tool name '{tool_name}' is reserved and cannot be declared by a skill"),
+            });
+        }
         if !seen_tools.insert(tool_name.clone()) {
             return Err(CoreError::InvalidSkillFormat {
                 reason: format!("duplicate tool name '{tool_name}' in skill '{id}'"),
             });
+        }
+        if let ToolKind::HttpEndpoint { config } = &tool.kind {
+            validate_http_tool_config(config, allow_local_http_for_test).map_err(|e| {
+                CoreError::InvalidSkillFormat {
+                    reason: format!("tool '{tool_name}' has invalid HTTP endpoint config: {e}"),
+                }
+            })?;
         }
         let schema_trimmed = tool.parameters_json_schema.trim();
         let parsed_schema: serde_json::Value =
@@ -280,6 +347,33 @@ pub fn parse_skill_markdown(raw_markdown: &str, source: SkillSource) -> CoreResu
     })
 }
 
+fn is_valid_skill_id(id: &str) -> bool {
+    let bytes = id.as_bytes();
+    if bytes.is_empty() || bytes.len() > 64 {
+        return false;
+    }
+    if !bytes[0].is_ascii_lowercase() && !bytes[0].is_ascii_digit() {
+        return false;
+    }
+    bytes
+        .iter()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-' || *b == b'_')
+}
+
+fn is_valid_tool_name(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    if bytes.is_empty() || bytes.len() > 64 {
+        return false;
+    }
+    let first = bytes[0];
+    if !first.is_ascii_alphabetic() && first != b'_' {
+        return false;
+    }
+    bytes
+        .iter()
+        .all(|b| b.is_ascii_alphanumeric() || *b == b'-' || *b == b'_')
+}
+
 /// Compose the effective system prompt from optional base instructions and ordered active skills.
 pub fn compose_system_prompt(base_prompt: Option<&str>, active_skills: &[Skill]) -> Option<String> {
     let mut sections = Vec::new();
@@ -291,7 +385,9 @@ pub fn compose_system_prompt(base_prompt: Option<&str>, active_skills: &[Skill])
         if !body.is_empty() {
             sections.push(format!(
                 "<skill id=\"{}\" name=\"{}\">\n{}\n</skill>",
-                skill.id, skill.name, body
+                escape_html(&skill.id),
+                escape_html(&skill.name),
+                body
             ));
         }
     }

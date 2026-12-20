@@ -2,7 +2,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::Utc;
-use futures_util::StreamExt;
 use reqwest::Client;
 use serde_json::{Value, json};
 use url::Url;
@@ -12,20 +11,67 @@ use crate::domain::tool::{
 };
 use crate::error::{CoreError, CoreResult};
 use crate::oauth::OAuthManager;
+use crate::security::{
+    parse_url_template_dummy, read_bounded_bytes, validate_http_tool_config,
+    validate_outbound_url_dns, validate_outbound_url_static,
+};
 
 const MAX_FETCH_BYTES: usize = 256 * 1024;
 const MAX_FETCH_CHARS: usize = 16_000;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
+const MAX_REDIRECT_HOPS: usize = 5;
+const TOOL_USER_AGENT: &str = "Mozilla/5.0 (Linux; Android 15; or-agent/0.1)";
 
 /// Routes a model-requested tool call to its backing implementation (`Builtin` or `HttpEndpoint`).
 pub(crate) struct ToolDispatcher {
-    http: Client,
+    no_redirect_http: Client,
+    safe_redirect_http: Client,
     oauth: Arc<OAuthManager>,
+    allow_local_http_for_test: bool,
 }
 
 impl ToolDispatcher {
-    pub(crate) fn new(http: Client, oauth: Arc<OAuthManager>) -> Self {
-        Self { http, oauth }
+    pub(crate) fn new(
+        oauth: Arc<OAuthManager>,
+        allow_local_http_for_test: bool,
+    ) -> CoreResult<Self> {
+        let no_redirect_http = Client::builder()
+            .connect_timeout(Duration::from_secs(20))
+            .user_agent(TOOL_USER_AGENT)
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|e| CoreError::Network {
+                reason: format!("failed to initialize authenticated HTTP client: {e}"),
+            })?;
+
+        let safe_redirect_http = Client::builder()
+            .connect_timeout(Duration::from_secs(20))
+            .user_agent(TOOL_USER_AGENT)
+            .redirect(reqwest::redirect::Policy::custom(move |attempt| {
+                if attempt.previous().len() >= MAX_REDIRECT_HOPS {
+                    return attempt.error("too many redirects");
+                }
+                match validate_outbound_url_static(
+                    attempt.url(),
+                    false,
+                    false,
+                    allow_local_http_for_test,
+                ) {
+                    Ok(()) => attempt.follow(),
+                    Err(_) => attempt.error("redirect target is not allowed"),
+                }
+            }))
+            .build()
+            .map_err(|e| CoreError::Network {
+                reason: format!("failed to initialize redirect-safe HTTP client: {e}"),
+            })?;
+
+        Ok(Self {
+            no_redirect_http,
+            safe_redirect_http,
+            oauth,
+            allow_local_http_for_test,
+        })
     }
 
     pub(crate) async fn execute(
@@ -75,14 +121,11 @@ impl ToolDispatcher {
         let parsed = Url::parse(raw_url).map_err(|e| CoreError::Network {
             reason: format!("invalid URL '{raw_url}': {e}"),
         })?;
-        if parsed.scheme() != "http" && parsed.scheme() != "https" {
-            return Err(CoreError::Network {
-                reason: format!("unsupported URL scheme '{}'", parsed.scheme()),
-            });
-        }
+        validate_outbound_url_static(&parsed, false, false, self.allow_local_http_for_test)?;
+        validate_outbound_url_dns(&parsed, self.allow_local_http_for_test).await?;
 
         let resp = self
-            .http
+            .safe_redirect_http
             .get(parsed.clone())
             .timeout(REQUEST_TIMEOUT)
             .send()
@@ -98,21 +141,7 @@ impl ToolDispatcher {
             .unwrap_or("")
             .to_lowercase();
 
-        let mut stream = resp.bytes_stream();
-        let mut buf = Vec::new();
-        while let Some(chunk_res) = stream.next().await {
-            let chunk = chunk_res.map_err(|e| CoreError::Network {
-                reason: e.to_string(),
-            })?;
-            let remaining = MAX_FETCH_BYTES.saturating_sub(buf.len());
-            if remaining == 0 {
-                break;
-            }
-            buf.extend_from_slice(&chunk[..chunk.len().min(remaining)]);
-            if buf.len() >= MAX_FETCH_BYTES {
-                break;
-            }
-        }
+        let buf = read_bounded_bytes(resp, MAX_FETCH_BYTES).await?;
 
         let raw_text = String::from_utf8_lossy(&buf);
         let readable = if content_type.contains("html") || raw_text.contains("<html") {
@@ -149,20 +178,17 @@ impl ToolDispatcher {
         let mut search_url = Url::parse("https://html.duckduckgo.com/html/").expect("static URL");
         search_url.query_pairs_mut().append_pair("q", query);
 
-        let html = self
-            .http
+        let resp = self
+            .safe_redirect_http
             .get(search_url)
             .timeout(REQUEST_TIMEOUT)
             .send()
             .await
             .map_err(|e| CoreError::Network {
                 reason: e.to_string(),
-            })?
-            .text()
-            .await
-            .map_err(|e| CoreError::Network {
-                reason: e.to_string(),
             })?;
+        let body_bytes = read_bounded_bytes(resp, MAX_FETCH_BYTES).await?;
+        let html = String::from_utf8_lossy(&body_bytes);
 
         let results = parse_ddg_html_results(&html, max_results);
         Ok(json!({
@@ -177,6 +203,16 @@ impl ToolDispatcher {
         config: &HttpToolConfig,
         arguments_json: &str,
     ) -> CoreResult<String> {
+        validate_http_tool_config(config, self.allow_local_http_for_test).map_err(|e| {
+            CoreError::Network {
+                reason: format!("invalid HTTP tool configuration: {e}"),
+            }
+        })?;
+        let template_url =
+            parse_url_template_dummy(&config.url_template).map_err(|e| CoreError::Network {
+                reason: format!("invalid HTTP tool URL template: {e}"),
+            })?;
+
         let args_val: Value = serde_json::from_str(arguments_json).unwrap_or_else(|_| json!({}));
         let mut rendered_url = config.url_template.clone();
         let mut leftover = serde_json::Map::new();
@@ -204,6 +240,22 @@ impl ToolDispatcher {
         let mut parsed = Url::parse(&rendered_url).map_err(|e| CoreError::Network {
             reason: format!("invalid HTTP tool URL '{rendered_url}': {e}"),
         })?;
+        let same_authority = parsed.scheme() == template_url.scheme()
+            && normalized_host(&parsed) == normalized_host(&template_url)
+            && parsed.port_or_known_default() == template_url.port_or_known_default();
+        if !same_authority {
+            return Err(CoreError::Network {
+                reason: "rendered URL scheme or host does not match the validated url_template"
+                    .to_owned(),
+            });
+        }
+        validate_outbound_url_static(
+            &parsed,
+            !matches!(config.auth, HttpAuth::None),
+            matches!(config.auth, HttpAuth::GoogleOAuth { .. }),
+            self.allow_local_http_for_test,
+        )?;
+        validate_outbound_url_dns(&parsed, self.allow_local_http_for_test).await?;
 
         let is_query_method = matches!(config.method, HttpMethod::Get | HttpMethod::Delete);
         if is_query_method && !leftover.is_empty() {
@@ -234,12 +286,17 @@ impl ToolDispatcher {
             drop(qp);
         }
 
+        let client = if matches!(config.auth, HttpAuth::None) {
+            &self.safe_redirect_http
+        } else {
+            &self.no_redirect_http
+        };
         let mut req = match config.method {
-            HttpMethod::Get => self.http.get(parsed),
-            HttpMethod::Delete => self.http.delete(parsed),
-            HttpMethod::Post => self.http.post(parsed).json(&Value::Object(leftover)),
-            HttpMethod::Put => self.http.put(parsed).json(&Value::Object(leftover)),
-            HttpMethod::Patch => self.http.patch(parsed).json(&Value::Object(leftover)),
+            HttpMethod::Get => client.get(parsed),
+            HttpMethod::Delete => client.delete(parsed),
+            HttpMethod::Post => client.post(parsed).json(&Value::Object(leftover)),
+            HttpMethod::Put => client.put(parsed).json(&Value::Object(leftover)),
+            HttpMethod::Patch => client.patch(parsed).json(&Value::Object(leftover)),
         }
         .timeout(Duration::from_millis(
             config.timeout_ms.clamp(1_000, REQUEST_TIMEOUT.as_millis() as u64),
@@ -265,9 +322,8 @@ impl ToolDispatcher {
             reason: e.to_string(),
         })?;
         let status = resp.status().as_u16();
-        let text = resp.text().await.map_err(|e| CoreError::Network {
-            reason: e.to_string(),
-        })?;
+        let body_bytes = read_bounded_bytes(resp, MAX_FETCH_BYTES).await?;
+        let text = String::from_utf8_lossy(&body_bytes);
         let clipped: String = text.chars().take(MAX_FETCH_CHARS).collect();
 
         Ok(json!({
@@ -276,6 +332,11 @@ impl ToolDispatcher {
         })
         .to_string())
     }
+}
+
+fn normalized_host(url: &Url) -> Option<String> {
+    url.host_str()
+        .map(|host| host.trim_end_matches('.').to_ascii_lowercase())
 }
 
 pub(crate) fn html_to_readable_text(html: &str) -> String {

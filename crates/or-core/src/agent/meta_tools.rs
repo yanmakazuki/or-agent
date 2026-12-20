@@ -1,7 +1,8 @@
 use serde_json::{Value, json};
 
 use crate::domain::skill::{
-    Skill, SkillSource, installable_skill_templates, parse_skill_markdown,
+    BUNDLED_SKILL_IDS, Skill, SkillSource, installable_skill_templates,
+    parse_skill_markdown_with_options,
 };
 use crate::domain::tool::ToolKind;
 use crate::error::{CoreError, CoreResult};
@@ -157,7 +158,10 @@ pub(crate) struct PreparedSkillInstall {
 
 /// Validates arguments and parses `Skill` BEFORE prompting the user for approval,
 /// so malformed YAML/JSON schemas fail fast back to the model for self-correction.
-pub(crate) fn prepare_skill_install(arguments_json: &str) -> CoreResult<PreparedSkillInstall> {
+pub(crate) fn prepare_skill_install(
+    arguments_json: &str,
+    allow_local_http_for_test: bool,
+) -> CoreResult<PreparedSkillInstall> {
     let args: Value =
         serde_json::from_str(arguments_json).map_err(|e| CoreError::InvalidSkillFormat {
             reason: format!("invalid JSON arguments: {e}"),
@@ -167,7 +171,7 @@ pub(crate) fn prepare_skill_install(arguments_json: &str) -> CoreResult<Prepared
         .and_then(Value::as_bool)
         .unwrap_or(true);
 
-    if let Some(template_id) = args
+    let skill = if let Some(template_id) = args
         .get("template_id")
         .and_then(Value::as_str)
         .map(str::trim)
@@ -179,20 +183,36 @@ pub(crate) fn prepare_skill_install(arguments_json: &str) -> CoreResult<Prepared
             .ok_or_else(|| CoreError::SkillNotFound {
                 skill_id: template_id.to_owned(),
             })?;
-        let skill = parse_skill_markdown(&template.raw_markdown, SkillSource::UserImported)?;
-        return Ok(PreparedSkillInstall { skill, enable });
+        parse_skill_markdown_with_options(
+            &template.raw_markdown,
+            SkillSource::UserImported,
+            allow_local_http_for_test,
+        )?
+    } else {
+        let raw_md = args
+            .get("skill_markdown")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| CoreError::InvalidSkillFormat {
+                reason: "provide either `template_id` or non-empty `skill_markdown`".to_owned(),
+            })?;
+        parse_skill_markdown_with_options(
+            raw_md,
+            SkillSource::UserCreated,
+            allow_local_http_for_test,
+        )?
+    };
+
+    if BUNDLED_SKILL_IDS.contains(&skill.id.as_str()) {
+        return Err(CoreError::InvalidSkillFormat {
+            reason: format!(
+                "skill '{}' is bundled and cannot be overwritten via chat-driven skill_install",
+                skill.id
+            ),
+        });
     }
 
-    let raw_md = args
-        .get("skill_markdown")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| CoreError::InvalidSkillFormat {
-            reason: "provide either `template_id` or non-empty `skill_markdown`".to_owned(),
-        })?;
-
-    let skill = parse_skill_markdown(raw_md, SkillSource::UserCreated)?;
     Ok(PreparedSkillInstall { skill, enable })
 }
 

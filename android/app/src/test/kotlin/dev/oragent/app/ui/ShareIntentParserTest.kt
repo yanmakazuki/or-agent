@@ -52,6 +52,20 @@ class ShareIntentParserTest {
     }
 
     @Test
+    fun formatSharedContent_truncatesOversizedText() {
+        val oversized = "a".repeat(MAX_SHARED_TEXT_CHARS + 5_000)
+        val result = formatSharedContent(null, oversized)
+        assertEquals(MAX_SHARED_TEXT_CHARS, result?.length)
+        assertEquals(oversized.take(MAX_SHARED_TEXT_CHARS), result)
+
+        val oversizedWithSubject = formatSharedContent("Title", "b".repeat(MAX_SHARED_TEXT_CHARS))
+        assertEquals(MAX_SHARED_TEXT_CHARS, oversizedWithSubject?.length)
+
+        val oversizedSubject = formatSharedContent("s".repeat(MAX_SHARED_TEXT_CHARS + 100), null)
+        assertEquals(MAX_SHARED_TEXT_CHARS, oversizedSubject?.length)
+    }
+
+    @Test
     fun mergeIntoPrompt_emptyPrompt() {
         assertEquals(
             "https://example.com/page\n",

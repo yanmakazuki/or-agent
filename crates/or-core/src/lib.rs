@@ -4,6 +4,7 @@ pub mod oauth;
 
 pub(crate) mod agent;
 pub(crate) mod openrouter;
+pub(crate) mod security;
 pub(crate) mod storage;
 
 use std::collections::HashMap;
@@ -116,6 +117,7 @@ pub struct OrEngine {
     oauth: Arc<OAuthManager>,
     pending_oauth: Mutex<Option<oneshot::Receiver<CoreResult<GoogleOAuthStatus>>>>,
     dispatcher: Arc<ToolDispatcher>,
+    allow_local_http_for_test: bool,
 }
 
 #[uniffi::export]
@@ -125,7 +127,7 @@ impl OrEngine {
         config: EngineConfig,
         secret_store: Arc<dyn SecretStore>,
     ) -> CoreResult<Arc<Self>> {
-        Self::with_oauth_endpoints(config, secret_store, None, None)
+        Self::with_oauth_endpoints(config, secret_store, None, None, false)
     }
 
     // --- Model Catalog ---
@@ -421,6 +423,7 @@ impl OrEngine {
             cancel: cancel.clone(),
             approvals: Arc::clone(&approvals),
             working_history,
+            allow_local_http_for_test: self.allow_local_http_for_test,
         };
 
         self.runtime.spawn(run_agent_turn(ctx));
@@ -435,6 +438,7 @@ impl OrEngine {
         secret_store: Arc<dyn SecretStore>,
         oauth_auth_endpoint: Option<String>,
         oauth_token_endpoint: Option<String>,
+        allow_local_http_for_test: bool,
     ) -> CoreResult<Arc<Self>> {
         let runtime = Builder::new_multi_thread()
             .worker_threads(2)
@@ -474,7 +478,10 @@ impl OrEngine {
             oauth_auth_endpoint,
             oauth_token_endpoint,
         ));
-        let dispatcher = Arc::new(ToolDispatcher::new(http, Arc::clone(&oauth)));
+        let dispatcher = Arc::new(ToolDispatcher::new(
+            Arc::clone(&oauth),
+            allow_local_http_for_test,
+        )?);
 
         Ok(Arc::new(Self {
             runtime,
@@ -485,6 +492,7 @@ impl OrEngine {
             oauth,
             pending_oauth: Mutex::new(None),
             dispatcher,
+            allow_local_http_for_test,
         }))
     }
 
@@ -500,6 +508,7 @@ impl OrEngine {
             secret_store,
             oauth_auth_endpoint,
             oauth_token_endpoint,
+            true,
         )
     }
 

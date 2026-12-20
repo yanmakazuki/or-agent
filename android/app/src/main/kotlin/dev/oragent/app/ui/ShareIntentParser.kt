@@ -3,16 +3,21 @@ package dev.oragent.app.ui
 import android.content.Context
 import android.content.Intent
 
+internal const val MAX_SHARED_TEXT_CHARS = 32_768
+
 internal fun formatSharedContent(subject: String?, text: String?): String? {
     val trimmedSubject = subject?.trim()?.takeIf { it.isNotEmpty() }
     val trimmedText = text?.trim()?.takeIf { it.isNotEmpty() }
 
     if (trimmedSubject == null && trimmedText == null) return null
-    if (trimmedText == null) return trimmedSubject
-    if (trimmedSubject == null || trimmedText.contains(trimmedSubject, ignoreCase = true)) {
-        return trimmedText
+    val combined = if (trimmedText == null) {
+        trimmedSubject ?: return null
+    } else if (trimmedSubject == null || trimmedText.contains(trimmedSubject, ignoreCase = true)) {
+        trimmedText
+    } else {
+        "$trimmedSubject\n$trimmedText"
     }
-    return "$trimmedSubject\n$trimmedText"
+    return combined.take(MAX_SHARED_TEXT_CHARS)
 }
 
 internal fun mergeIntoPrompt(existingPrompt: String, sharedContent: String): String {

@@ -1,3 +1,4 @@
+use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
@@ -6,6 +7,8 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chrono::Utc;
 use reqwest::Client;
+#[allow(deprecated)]
+use ring::constant_time::verify_slices_are_equal;
 use ring::digest::{SHA256, digest};
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
@@ -16,6 +19,7 @@ use tokio_util::sync::CancellationToken;
 use url::Url;
 
 use crate::error::{CoreError, CoreResult};
+use crate::security::{escape_html, read_bounded_bytes};
 use crate::{SecretStore, validate_ascii_token};
 
 pub const SECRET_KEY_GOOGLE_CLIENT: &str = "google_oauth_client_config";
@@ -23,6 +27,9 @@ pub const SECRET_KEY_GOOGLE_TOKENS: &str = "google_oauth_tokens";
 pub const DEFAULT_GOOGLE_AUTH_URL: &str = "https://accounts.google.com/o/oauth2/v2/auth";
 pub const DEFAULT_GOOGLE_TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
+const MAX_LOOPBACK_ACCEPT_ATTEMPTS: usize = 5;
+const MAX_TOKEN_RESPONSE_BYTES: usize = 64 * 1024;
+const REDACTED: &str = "[REDACTED]";
 const CALENDAR_FULL_SCOPE: &str = "https://www.googleapis.com/auth/calendar";
 const CALENDAR_READONLY_SCOPE: &str = "https://www.googleapis.com/auth/calendar.readonly";
 const CALENDAR_EVENTS_SCOPE: &str = "https://www.googleapis.com/auth/calendar.events";
@@ -37,10 +44,22 @@ pub fn default_workspace_scopes() -> Vec<String> {
     ]
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 pub struct GoogleOAuthClientConfig {
     pub client_id: String,
     pub client_secret: Option<String>,
+}
+
+impl fmt::Debug for GoogleOAuthClientConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("GoogleOAuthClientConfig")
+            .field("client_id", &self.client_id)
+            .field(
+                "client_secret",
+                &self.client_secret.as_ref().map(|_| REDACTED),
+            )
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
@@ -59,7 +78,7 @@ pub struct GoogleOAuthFlowStart {
     pub redirect_uri: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct StoredGoogleTokens {
     access_token: String,
     #[serde(default)]
@@ -70,7 +89,21 @@ struct StoredGoogleTokens {
     granted_scopes: Vec<String>,
 }
 
-#[derive(Debug, Deserialize)]
+impl fmt::Debug for StoredGoogleTokens {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("StoredGoogleTokens")
+            .field("access_token", &REDACTED)
+            .field(
+                "refresh_token",
+                &self.refresh_token.as_ref().map(|_| REDACTED),
+            )
+            .field("expires_at_unix_sec", &self.expires_at_unix_sec)
+            .field("granted_scopes", &self.granted_scopes)
+            .finish()
+    }
+}
+
+#[derive(Deserialize)]
 struct TokenEndpointResponse {
     access_token: String,
     #[serde(default)]
@@ -79,6 +112,20 @@ struct TokenEndpointResponse {
     expires_in: Option<i64>,
     #[serde(default)]
     scope: Option<String>,
+}
+
+impl fmt::Debug for TokenEndpointResponse {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TokenEndpointResponse")
+            .field("access_token", &REDACTED)
+            .field(
+                "refresh_token",
+                &self.refresh_token.as_ref().map(|_| REDACTED),
+            )
+            .field("expires_in", &self.expires_in)
+            .field("scope", &self.scope)
+            .finish()
+    }
 }
 
 /// Manages Google OAuth 2.0 Loopback PKCE authorization and automatic refresh-token rotation.
@@ -321,78 +368,93 @@ impl OAuthManager {
         expected_state: &str,
         requested_scopes: Vec<String>,
     ) -> CoreResult<GoogleOAuthStatus> {
-        let (mut socket, _) = listener.accept().await.map_err(|e| CoreError::OAuth {
-            reason: format!("failed to receive OAuth callback: {e}"),
-        })?;
-
-        let mut buf = [0u8; 4096];
-        let n = socket.read(&mut buf).await.map_err(|e| CoreError::OAuth {
-            reason: e.to_string(),
-        })?;
-        let req_line = String::from_utf8_lossy(&buf[..n])
-            .lines()
-            .next()
-            .unwrap_or("")
-            .to_owned();
-        let path_part = req_line.split_whitespace().nth(1).unwrap_or("/");
-        let callback_url = Url::parse(&format!("http://127.0.0.1{path_part}")).map_err(|e| {
-            CoreError::OAuth {
-                reason: format!("invalid callback URL: {e}"),
-            }
-        })?;
-
-        if let Some((_, err_code)) = callback_url.query_pairs().find(|(k, _)| k == "error") {
-            let _ = write_html_response(
-                &mut socket,
-                400,
-                "Google認証がキャンセルまたは拒否されました。アプリに戻ってください。",
-            )
-            .await;
-            return Err(CoreError::OAuth {
-                reason: format!("Google authorization returned error: {err_code}"),
-            });
-        }
-
-        let got_state = callback_url
-            .query_pairs()
-            .find(|(k, _)| k == "state")
-            .map(|(_, v)| v.into_owned())
-            .unwrap_or_default();
-        if got_state != expected_state {
-            let _ = write_html_response(&mut socket, 400, "State mismatch.").await;
-            return Err(CoreError::OAuth {
-                reason: "OAuth state mismatch".to_owned(),
-            });
-        }
-
-        let code = callback_url
-            .query_pairs()
-            .find(|(k, _)| k == "code")
-            .map(|(_, v)| v.into_owned())
-            .filter(|c| !c.is_empty())
-            .ok_or_else(|| CoreError::OAuth {
-                reason: "missing authorization code in callback".to_owned(),
+        for _ in 0..MAX_LOOPBACK_ACCEPT_ATTEMPTS {
+            let (mut socket, _) = listener.accept().await.map_err(|e| CoreError::OAuth {
+                reason: format!("failed to receive OAuth callback: {e}"),
             })?;
 
-        // Respond to the browser immediately, then defer the token POST until the host app
-        // returns to the foreground where Android allows outbound network access reliably.
-        let _ = write_html_response(
-            &mut socket,
-            200,
-            "Google認証を受け取りました。OpenRouterアプリに戻るとトークンを取得して連携を完了します。",
-        )
-        .await;
+            let mut buf = [0u8; 4096];
+            let n = socket.read(&mut buf).await.map_err(|e| CoreError::OAuth {
+                reason: e.to_string(),
+            })?;
+            let req_line = String::from_utf8_lossy(&buf[..n])
+                .lines()
+                .next()
+                .unwrap_or("")
+                .to_owned();
+            let mut parts = req_line.split_whitespace();
+            let method = parts.next().unwrap_or("");
+            let target = parts.next().unwrap_or("/");
+            let path_only = target.split('?').next().unwrap_or("/");
+            if method != "GET" || path_only != "/oauth2callback" {
+                let _ = write_html_response(&mut socket, 404, "Not found.").await;
+                continue;
+            }
 
-        self.wait_until_app_foreground().await;
+            let callback_url = Url::parse(&format!("http://127.0.0.1{target}")).map_err(|e| {
+                CoreError::OAuth {
+                    reason: format!("invalid callback URL: {e}"),
+                }
+            })?;
 
-        self.exchange_code(
-            client_cfg,
-            &code,
-            redirect_uri,
-            code_verifier,
-            requested_scopes,
-        )
-        .await
+            if let Some((_, err_code)) = callback_url.query_pairs().find(|(k, _)| k == "error") {
+                let _ = write_html_response(
+                    &mut socket,
+                    400,
+                    "Google認証がキャンセルまたは拒否されました。アプリに戻ってください。",
+                )
+                .await;
+                return Err(CoreError::OAuth {
+                    reason: format!("Google authorization returned error: {err_code}"),
+                });
+            }
+
+            let got_state = callback_url
+                .query_pairs()
+                .find(|(k, _)| k == "state")
+                .map(|(_, v)| v.into_owned())
+                .unwrap_or_default();
+            if !constant_time_eq(got_state.as_bytes(), expected_state.as_bytes()) {
+                let _ = write_html_response(&mut socket, 400, "State mismatch.").await;
+                return Err(CoreError::OAuth {
+                    reason: "OAuth state mismatch".to_owned(),
+                });
+            }
+
+            let code = callback_url
+                .query_pairs()
+                .find(|(k, _)| k == "code")
+                .map(|(_, v)| v.into_owned())
+                .filter(|c| !c.is_empty())
+                .ok_or_else(|| CoreError::OAuth {
+                    reason: "missing authorization code in callback".to_owned(),
+                })?;
+
+            // Respond to the browser immediately, then defer the token POST until the host app
+            // returns to the foreground where Android allows outbound network access reliably.
+            let _ = write_html_response(
+                &mut socket,
+                200,
+                "Google認証を受け取りました。OpenRouterアプリに戻るとトークンを取得して連携を完了します。",
+            )
+            .await;
+
+            self.wait_until_app_foreground().await;
+
+            return self
+                .exchange_code(
+                    client_cfg,
+                    &code,
+                    redirect_uri,
+                    code_verifier,
+                    requested_scopes,
+                )
+                .await;
+        }
+
+        Err(CoreError::OAuth {
+            reason: "too many unexpected requests on OAuth loopback listener".to_owned(),
+        })
     }
 
     async fn exchange_code(
@@ -500,7 +562,10 @@ impl OAuthManager {
                 reason: format!("token request network error: {}", format_reqwest_error(&e)),
             })?;
         let status = resp.status();
-        let body = resp.text().await.unwrap_or_default();
+        let body_bytes = read_bounded_bytes(resp, MAX_TOKEN_RESPONSE_BYTES)
+            .await
+            .unwrap_or_default();
+        let body = String::from_utf8_lossy(&body_bytes).into_owned();
         if !status.is_success() {
             return Err(map_http_error(status.as_u16(), &body));
         }
@@ -580,6 +645,11 @@ impl OAuthManager {
     }
 }
 
+#[allow(deprecated)]
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    verify_slices_are_equal(a, b).is_ok()
+}
+
 fn scope_satisfied(granted: &[String], required: &str) -> bool {
     granted.iter().any(|scope| {
         scope == required
@@ -631,12 +701,17 @@ async fn write_html_response(
     status: u16,
     message: &str,
 ) -> std::io::Result<()> {
-    let status_text = if status == 200 { "OK" } else { "Bad Request" };
+    let status_text = match status {
+        200 => "OK",
+        404 => "Not Found",
+        _ => "Bad Request",
+    };
+    let escaped_message = escape_html(message);
     let html = format!(
-        "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>OpenRouter Auth</title><style>body{{font-family:sans-serif;padding:32px;line-height:1.6;background:#141218;color:#e6e1e5}} .card{{max-width:440px;margin:40px auto;padding:24px;border-radius:16px;background:#25232a}}</style></head><body><div class=\"card\"><h2>OpenRouter</h2><p>{message}</p></div></body></html>"
+        "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>OpenRouter Auth</title><style>body{{font-family:sans-serif;padding:32px;line-height:1.6;background:#141218;color:#e6e1e5}} .card{{max-width:440px;margin:40px auto;padding:24px;border-radius:16px;background:#25232a}}</style></head><body><div class=\"card\"><h2>OpenRouter</h2><p>{escaped_message}</p></div></body></html>"
     );
     let resp = format!(
-        "HTTP/1.1 {status} {status_text}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{html}",
+        "HTTP/1.1 {status} {status_text}\r\nContent-Type: text/html; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nCache-Control: no-store\r\nContent-Security-Policy: default-src 'none'; style-src 'unsafe-inline'\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{html}",
         html.len()
     );
     socket.write_all(resp.as_bytes()).await
@@ -780,5 +855,67 @@ mod tests {
         let preview = manager.get_status().unwrap().client_id_preview.unwrap();
         assert!(preview.ends_with('…'));
         assert_eq!(preview.chars().count(), 19);
+    }
+
+    #[test]
+    fn secret_debug_output_is_redacted() {
+        let client_cfg = GoogleOAuthClientConfig {
+            client_id: "client-id".into(),
+            client_secret: Some("super-secret-client-secret".into()),
+        };
+        let cfg_debug = format!("{client_cfg:?}");
+        assert!(!cfg_debug.contains("super-secret-client-secret"));
+        assert!(cfg_debug.contains("[REDACTED]"));
+
+        let tokens = StoredGoogleTokens {
+            access_token: "ya29.secret-access".into(),
+            refresh_token: Some("1//secret-refresh".into()),
+            expires_at_unix_sec: Some(123),
+            granted_scopes: vec!["scope".into()],
+        };
+        let tokens_debug = format!("{tokens:?}");
+        assert!(!tokens_debug.contains("ya29.secret-access"));
+        assert!(!tokens_debug.contains("1//secret-refresh"));
+        assert!(tokens_debug.contains("[REDACTED]"));
+
+        let response = TokenEndpointResponse {
+            access_token: "ya29.response-access".into(),
+            refresh_token: Some("1//response-refresh".into()),
+            expires_in: Some(3600),
+            scope: Some("scope".into()),
+        };
+        let response_debug = format!("{response:?}");
+        assert!(!response_debug.contains("ya29.response-access"));
+        assert!(!response_debug.contains("1//response-refresh"));
+        assert!(response_debug.contains("[REDACTED]"));
+    }
+
+    #[tokio::test]
+    async fn html_response_escapes_message_and_sets_security_headers() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            write_html_response(&mut socket, 200, "<script>alert(\"x\")</script> & 'y'")
+                .await
+                .unwrap();
+        });
+
+        let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let mut buf = Vec::new();
+        client.read_to_end(&mut buf).await.unwrap();
+        server.await.unwrap();
+
+        let resp = String::from_utf8_lossy(&buf);
+        assert!(resp.starts_with("HTTP/1.1 200 OK\r\n"));
+        assert!(resp.contains("X-Content-Type-Options: nosniff\r\n"));
+        assert!(resp.contains("Cache-Control: no-store\r\n"));
+        assert!(resp.contains(
+            "Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'\r\n"
+        ));
+        assert!(!resp.contains("<script>"));
+        assert!(resp.contains(
+            "&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt; &amp; &#39;y&#39;"
+        ));
     }
 }

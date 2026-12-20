@@ -235,7 +235,11 @@ private fun CitationsBlock(citations: List<UrlCitation>, strings: AppStrings) {
         ) {
             citations.forEach { cit ->
                 AssistChip(
-                    onClick = { runCatching { uriHandler.openUri(cit.url) } },
+                    onClick = {
+                        if (isSafeExternalUrl(cit.url)) {
+                            runCatching { uriHandler.openUri(cit.url) }
+                        }
+                    },
                     label = {
                         Text(
                             text = cit.title.take(28),

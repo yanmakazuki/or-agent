@@ -798,6 +798,7 @@ private fun appendInlineTokens(
     baseStyle: SpanStyle,
     linkColor: Color,
     codeBackground: Color,
+    allowLinks: Boolean = true,
 ) {
     for (token in tokens) {
         when (token) {
@@ -813,51 +814,66 @@ private fun appendInlineTokens(
             }
             is InlineToken.Bold -> {
                 val style = baseStyle.merge(SpanStyle(fontWeight = FontWeight.Bold))
-                appendInlineTokens(builder, token.children, style, linkColor, codeBackground)
+                appendInlineTokens(builder, token.children, style, linkColor, codeBackground, allowLinks)
             }
             is InlineToken.Italic -> {
                 val style = baseStyle.merge(SpanStyle(fontStyle = FontStyle.Italic))
-                appendInlineTokens(builder, token.children, style, linkColor, codeBackground)
+                appendInlineTokens(builder, token.children, style, linkColor, codeBackground, allowLinks)
             }
             is InlineToken.BoldItalic -> {
                 val style = baseStyle.merge(
                     SpanStyle(fontWeight = FontWeight.Bold, fontStyle = FontStyle.Italic),
                 )
-                appendInlineTokens(builder, token.children, style, linkColor, codeBackground)
+                appendInlineTokens(builder, token.children, style, linkColor, codeBackground, allowLinks)
             }
             is InlineToken.Strikethrough -> {
                 val style = baseStyle.merge(SpanStyle(textDecoration = TextDecoration.LineThrough))
-                appendInlineTokens(builder, token.children, style, linkColor, codeBackground)
+                appendInlineTokens(builder, token.children, style, linkColor, codeBackground, allowLinks)
             }
             is InlineToken.Link -> {
-                val linkSpan = SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline)
-                val pressedSpan = SpanStyle(
-                    color = linkColor,
-                    textDecoration = TextDecoration.Underline,
-                    background = linkColor.copy(alpha = 0.12f),
-                )
-                val annotation = LinkAnnotation.Url(
-                    url = token.url,
-                    styles = TextLinkStyles(style = linkSpan, pressedStyle = pressedSpan),
-                )
-                builder.pushLink(annotation)
-                appendInlineTokens(builder, token.label, baseStyle.merge(linkSpan), linkColor, codeBackground)
-                builder.pop()
+                if (allowLinks && isSafeExternalUrl(token.url)) {
+                    val linkSpan = SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline)
+                    val pressedSpan = SpanStyle(
+                        color = linkColor,
+                        textDecoration = TextDecoration.Underline,
+                        background = linkColor.copy(alpha = 0.12f),
+                    )
+                    val annotation = LinkAnnotation.Url(
+                        url = token.url,
+                        styles = TextLinkStyles(style = linkSpan, pressedStyle = pressedSpan),
+                    )
+                    builder.pushLink(annotation)
+                    appendInlineTokens(
+                        builder,
+                        token.label,
+                        baseStyle.merge(linkSpan),
+                        linkColor,
+                        codeBackground,
+                        allowLinks,
+                    )
+                    builder.pop()
+                } else {
+                    appendInlineTokens(builder, token.label, baseStyle, linkColor, codeBackground, allowLinks = false)
+                }
             }
             is InlineToken.AutoLink -> {
-                val linkSpan = SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline)
-                val pressedSpan = SpanStyle(
-                    color = linkColor,
-                    textDecoration = TextDecoration.Underline,
-                    background = linkColor.copy(alpha = 0.12f),
-                )
-                val annotation = LinkAnnotation.Url(
-                    url = token.url,
-                    styles = TextLinkStyles(style = linkSpan, pressedStyle = pressedSpan),
-                )
-                builder.pushLink(annotation)
-                builder.withStyle(baseStyle.merge(linkSpan)) { append(token.url) }
-                builder.pop()
+                if (allowLinks && isSafeExternalUrl(token.url)) {
+                    val linkSpan = SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline)
+                    val pressedSpan = SpanStyle(
+                        color = linkColor,
+                        textDecoration = TextDecoration.Underline,
+                        background = linkColor.copy(alpha = 0.12f),
+                    )
+                    val annotation = LinkAnnotation.Url(
+                        url = token.url,
+                        styles = TextLinkStyles(style = linkSpan, pressedStyle = pressedSpan),
+                    )
+                    builder.pushLink(annotation)
+                    builder.withStyle(baseStyle.merge(linkSpan)) { append(token.url) }
+                    builder.pop()
+                } else {
+                    builder.withStyle(baseStyle) { append(token.url) }
+                }
             }
         }
     }
