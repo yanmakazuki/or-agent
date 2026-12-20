@@ -14,6 +14,8 @@ const RESERVED_TOOL_NAMES: &[&str] = &[
     "skill_catalog",
     "skill_install",
     "skill_set_enabled",
+    "memory_save",
+    "memory_delete",
     "web_search",
 ];
 

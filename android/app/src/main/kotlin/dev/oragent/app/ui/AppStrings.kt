@@ -127,6 +127,21 @@ interface AppStrings {
     val importConfirm: String
     val defaultSkillTemplate: String
 
+    // Memory
+    fun memoryDrawerLabel(count: Int): String
+    val memorySheetTitle: String
+    val memorySheetSubtitle: String
+    val memoryAddButton: String
+    val memoryEmptyState: String
+    val memoryClearAll: String
+    val memoryClearAllConfirmTitle: String
+    val memoryClearAllConfirmBody: String
+    val memoryEdit: String
+    val memoryDialogAddTitle: String
+    val memoryDialogEditTitle: String
+    val memoryKeyLabel: String
+    val memoryContentLabel: String
+
     // Errors
     val errMissingApiKey: String
     val errInvalidApiKey: String
@@ -134,6 +149,8 @@ interface AppStrings {
     fun errSkillNotFound(skillId: String): String
     fun errConversationNotFound(conversationId: String): String
     fun errInvalidSkillFormat(reason: String): String
+    fun errInvalidMemory(reason: String): String
+    fun errMemoryNotFound(idOrKey: String): String
     fun errIncompatibleSkillTools(modelId: String, skillId: String): String
     fun errMaxToolRounds(maxRounds: Int): String
     fun errApi(status: Int, detail: String): String
@@ -284,6 +301,22 @@ tools:
 回答は結論を先に3行で述べ、その後に根拠URLを列挙してください。
 """.trimIndent()
 
+    override fun memoryDrawerLabel(count: Int) = if (count > 0) "メモリ ($count)" else "メモリ"
+    override val memorySheetTitle = "メモリ"
+    override val memorySheetSubtitle =
+        "すべてのチャットで共有される長期記憶です。チャットで「覚えておいて」と指示しても自動保存されます。"
+    override val memoryAddButton = "＋ 追加"
+    override val memoryEmptyState = "保存されたメモリはまだありません。"
+    override val memoryClearAll = "すべて削除"
+    override val memoryClearAllConfirmTitle = "メモリをすべて削除しますか？"
+    override val memoryClearAllConfirmBody =
+        "全チャット共通のメモリがすべて削除されます。この操作は取り消せません。"
+    override val memoryEdit = "編集"
+    override val memoryDialogAddTitle = "メモリを追加"
+    override val memoryDialogEditTitle = "メモリを編集"
+    override val memoryKeyLabel = "キー (任意・例: timezone, reply_style)"
+    override val memoryContentLabel = "記憶する内容 (最大500文字)"
+
     override val errMissingApiKey =
         "OpenRouter APIキーが設定されていません。右上の「Key」から保存してください。"
     override val errInvalidApiKey =
@@ -292,6 +325,8 @@ tools:
     override fun errSkillNotFound(skillId: String) = "スキルが見つかりません: $skillId"
     override fun errConversationNotFound(conversationId: String) = "会話が見つかりません: $conversationId"
     override fun errInvalidSkillFormat(reason: String) = "SKILL.mdの形式が不正です: $reason"
+    override fun errInvalidMemory(reason: String) = "メモリの内容が不正です: $reason"
+    override fun errMemoryNotFound(idOrKey: String) = "メモリが見つかりません: $idOrKey"
     override fun errIncompatibleSkillTools(modelId: String, skillId: String) =
         "モデル「$modelId」はスキル「$skillId」のツール呼び出しに対応していません。"
     override fun errMaxToolRounds(maxRounds: Int) =
@@ -445,6 +480,22 @@ tools:
 State the conclusion first in three lines, then list the source URLs.
 """.trimIndent()
 
+    override fun memoryDrawerLabel(count: Int) = if (count > 0) "Memory ($count)" else "Memory"
+    override val memorySheetTitle = "Memory"
+    override val memorySheetSubtitle =
+        "Shared across all chats and included automatically. You can also ask in chat to remember or forget things."
+    override val memoryAddButton = "＋ Add"
+    override val memoryEmptyState = "No memories saved yet."
+    override val memoryClearAll = "Clear all"
+    override val memoryClearAllConfirmTitle = "Clear all memories?"
+    override val memoryClearAllConfirmBody =
+        "All cross-chat memories will be permanently removed."
+    override val memoryEdit = "Edit"
+    override val memoryDialogAddTitle = "Add Memory"
+    override val memoryDialogEditTitle = "Edit Memory"
+    override val memoryKeyLabel = "Key (optional, e.g. timezone, reply_style)"
+    override val memoryContentLabel = "Memory content (max 500 chars)"
+
     override val errMissingApiKey =
         "OpenRouter API key is not configured. Save it from \"Key\" in the top right."
     override val errInvalidApiKey =
@@ -453,6 +504,8 @@ State the conclusion first in three lines, then list the source URLs.
     override fun errSkillNotFound(skillId: String) = "Skill not found: $skillId"
     override fun errConversationNotFound(conversationId: String) = "Conversation not found: $conversationId"
     override fun errInvalidSkillFormat(reason: String) = "Invalid SKILL.md format: $reason"
+    override fun errInvalidMemory(reason: String) = "Invalid memory content: $reason"
+    override fun errMemoryNotFound(idOrKey: String) = "Memory not found: $idOrKey"
     override fun errIncompatibleSkillTools(modelId: String, skillId: String) =
         "Model \"$modelId\" does not support tool calling required by skill \"$skillId\"."
     override fun errMaxToolRounds(maxRounds: Int) =

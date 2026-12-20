@@ -77,6 +77,7 @@ fun ChatScreen(viewModel: ChatViewModel, strings: AppStrings) {
     var showSkillSheet by remember { mutableStateOf(false) }
     var showApiKeyDialog by remember { mutableStateOf(false) }
     var showWorkspaceDialog by remember { mutableStateOf(false) }
+    var showMemorySheet by remember { mutableStateOf(false) }
     var inputPrompt by rememberSaveable { mutableStateOf("") }
 
     LaunchedEffect(state.pendingSharedText) {
@@ -86,6 +87,7 @@ fun ChatScreen(viewModel: ChatViewModel, strings: AppStrings) {
         showSkillSheet = false
         showApiKeyDialog = false
         showWorkspaceDialog = false
+        showMemorySheet = false
         if (drawerState.isOpen) {
             drawerState.close()
         }
@@ -116,6 +118,7 @@ fun ChatScreen(viewModel: ChatViewModel, strings: AppStrings) {
                     onSelectLanguage = viewModel::setLanguage,
                     onSelectTheme = viewModel::setThemeMode,
                     onOpenWorkspaceAuth = { showWorkspaceDialog = true },
+                    onOpenMemory = { showMemorySheet = true },
                     onOpenApiKey = { showApiKeyDialog = true },
                     onCloseDrawer = { scope.launch { drawerState.close() } },
                 )
@@ -290,6 +293,17 @@ fun ChatScreen(viewModel: ChatViewModel, strings: AppStrings) {
             onImportSkill = viewModel::importSkillMarkdown,
             onDeleteSkill = viewModel::deleteSkill,
             onDismiss = { showSkillSheet = false },
+        )
+    }
+
+    if (showMemorySheet) {
+        MemorySheet(
+            memories = state.memories,
+            strings = strings,
+            onSaveMemory = viewModel::saveMemory,
+            onDeleteMemory = viewModel::deleteMemory,
+            onClearMemories = viewModel::clearMemories,
+            onDismiss = { showMemorySheet = false },
         )
     }
 

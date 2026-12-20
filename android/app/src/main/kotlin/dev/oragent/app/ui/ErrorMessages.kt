@@ -9,6 +9,8 @@ fun CoreException.displayMessage(strings: AppStrings): String = when (this) {
     is CoreException.SkillNotFound -> strings.errSkillNotFound(skillId)
     is CoreException.ConversationNotFound -> strings.errConversationNotFound(conversationId)
     is CoreException.InvalidSkillFormat -> strings.errInvalidSkillFormat(reason)
+    is CoreException.InvalidMemory -> strings.errInvalidMemory(reason)
+    is CoreException.MemoryNotFound -> strings.errMemoryNotFound(idOrKey)
     is CoreException.IncompatibleSkillTools -> strings.errIncompatibleSkillTools(modelId, skillId)
     is CoreException.MaxToolRoundsExceeded -> strings.errMaxToolRounds(maxRounds.toInt())
     is CoreException.ApiException -> strings.errApi(status.toInt(), detail)

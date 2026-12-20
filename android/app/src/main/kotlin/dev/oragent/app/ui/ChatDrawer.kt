@@ -36,6 +36,7 @@ fun ChatDrawerContent(
     onSelectLanguage: (AppLanguage) -> Unit,
     onSelectTheme: (ThemeMode) -> Unit,
     onOpenWorkspaceAuth: () -> Unit,
+    onOpenMemory: () -> Unit,
     onOpenApiKey: () -> Unit,
     onCloseDrawer: () -> Unit,
 ) {
@@ -118,6 +119,17 @@ fun ChatDrawerContent(
                 .padding(horizontal = 12.dp, vertical = 2.dp),
         ) {
             Text(strings.googleWorkspaceLabel(state.googleOAuthStatus?.isConnected == true))
+        }
+        TextButton(
+            onClick = {
+                onCloseDrawer()
+                onOpenMemory()
+            },
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 2.dp),
+        ) {
+            Text(strings.memoryDrawerLabel(state.memories.size))
         }
         TextButton(
             onClick = {

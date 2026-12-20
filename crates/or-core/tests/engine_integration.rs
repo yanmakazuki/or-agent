@@ -1288,6 +1288,200 @@ fn openrouter_web_search_includes_x_search_only_when_enabled() {
     assert!(!bodies[1].contains("\"x_search\""));
 }
 
+#[test]
+fn memory_saved_in_one_conversation_is_injected_into_new_conversation_system_prompt() {
+    let rt = Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+
+    let (addr, captured) = rt.block_on(async {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let captured: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let captured_clone = Arc::clone(&captured);
+        tokio::spawn(async move {
+            for round in 0..3 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let body = read_http_request_body(&mut socket).await;
+                captured_clone.lock().unwrap().push(body);
+
+                let delta = match round {
+                    0 => serde_json::json!({
+                        "tool_calls": [{
+                            "index": 0,
+                            "id": "call_mem_save",
+                            "function": {
+                                "name": "memory_save",
+                                "arguments": serde_json::json!({
+                                    "key": "reply_style",
+                                    "content": "Always reply concisely in bullet points"
+                                }).to_string()
+                            }
+                        }]
+                    }),
+                    1 => serde_json::json!({ "content": "Saved your preference." }),
+                    _ => serde_json::json!({ "content": "Sure." }),
+                };
+                let chunk = serde_json::json!({ "choices": [{ "delta": delta }] });
+                let sse_body = format!("data: {chunk}\n\ndata: [DONE]\n\n");
+                let http_resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    sse_body.len(),
+                    sse_body
+                );
+                socket.write_all(http_resp.as_bytes()).await.unwrap();
+            }
+        });
+        (addr, captured)
+    });
+
+    struct MemoryEventObserver {
+        done: Mutex<Option<std::sync::mpsc::Sender<()>>>,
+        memories_updated: Arc<AtomicUsize>,
+    }
+
+    impl TurnObserver for MemoryEventObserver {
+        fn on_event(&self, event: TurnEvent) {
+            if matches!(event, TurnEvent::MemoriesUpdated) {
+                self.memories_updated.fetch_add(1, Ordering::SeqCst);
+            }
+            let is_terminal = matches!(
+                event,
+                TurnEvent::TurnCompleted { .. }
+                    | TurnEvent::TurnFailed { .. }
+                    | TurnEvent::TurnCancelled
+            );
+            if is_terminal && let Some(tx) = self.done.lock().unwrap().take() {
+                let _ = tx.send(());
+            }
+        }
+    }
+
+    let db_path = std::env::temp_dir().join(format!(
+        "or-agent-memory-{}.db",
+        uuid::Uuid::new_v4()
+    ));
+    let db_path_str = db_path.to_string_lossy().into_owned();
+
+    let memories_updated = Arc::new(AtomicUsize::new(0));
+    let conv_a_id = {
+        let mut cfg = EngineConfig::in_memory();
+        cfg.db_path = db_path_str.clone();
+        cfg.base_url = Some(format!("http://{addr}"));
+        let engine = OrEngine::new(
+            cfg,
+            MemorySecretStore::with_openrouter_key(Some("sk-or-test")),
+        )
+        .unwrap();
+
+        let conv_a = engine
+            .create_conversation("anthropic/claude-sonnet-4.5".into(), vec![])
+            .unwrap();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let observer = Arc::new(MemoryEventObserver {
+            done: Mutex::new(Some(done_tx)),
+            memories_updated: Arc::clone(&memories_updated),
+        });
+        engine
+            .start_turn(
+                conv_a.id.clone(),
+                "Remember that I like concise bullet points.".into(),
+                observer,
+            )
+            .unwrap();
+        done_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("conversation A turn should complete");
+
+        assert_eq!(memories_updated.load(Ordering::SeqCst), 1);
+        let memories = engine.list_memories().unwrap();
+        assert_eq!(memories.len(), 1);
+        assert_eq!(memories[0].key, "reply_style");
+        assert_eq!(
+            memories[0].content,
+            "Always reply concisely in bullet points"
+        );
+
+        let detail = engine.get_conversation(conv_a.id.clone()).unwrap();
+        let tool_call = detail
+            .messages
+            .last()
+            .expect("assistant message")
+            .tool_calls
+            .iter()
+            .find(|call| call.tool_name == "memory_save")
+            .expect("memory_save tool call recorded");
+        assert_eq!(tool_call.status, ToolCallStatus::Succeeded);
+
+        conv_a.id
+    };
+
+    // Reopen the same SQLite file to prove global memory survives engine restarts.
+    let mut cfg = EngineConfig::in_memory();
+    cfg.db_path = db_path_str.clone();
+    cfg.base_url = Some(format!("http://{addr}"));
+    let engine = OrEngine::new(
+        cfg,
+        MemorySecretStore::with_openrouter_key(Some("sk-or-test")),
+    )
+    .unwrap();
+
+    let persisted = engine.list_memories().unwrap();
+    assert_eq!(persisted.len(), 1);
+    assert_eq!(
+        persisted[0].content,
+        "Always reply concisely in bullet points"
+    );
+
+    let conv_b = engine
+        .create_conversation("anthropic/claude-sonnet-4.5".into(), vec![])
+        .unwrap();
+    assert_ne!(conv_b.id, conv_a_id);
+
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    let observer = Arc::new(DoneObserver {
+        done: Mutex::new(Some(done_tx)),
+    });
+    engine
+        .start_turn(
+            conv_b.id.clone(),
+            "What should I cook tonight?".into(),
+            observer,
+        )
+        .unwrap();
+    done_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("conversation B turn should complete");
+
+    drop(engine);
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{db_path_str}{suffix}"));
+    }
+
+    let bodies = captured.lock().unwrap();
+    assert_eq!(bodies.len(), 3);
+
+    let request_a_round_0: serde_json::Value = serde_json::from_str(&bodies[0]).unwrap();
+    assert_eq!(request_a_round_0["messages"][0]["role"], "system");
+    let system_a = request_a_round_0["messages"][0]["content"]
+        .as_str()
+        .unwrap();
+    assert!(!system_a.contains("<user_memories>"));
+
+    let request_b: serde_json::Value = serde_json::from_str(&bodies[2]).unwrap();
+    assert_eq!(request_b["messages"][0]["role"], "system");
+    let system_b = request_b["messages"][0]["content"].as_str().unwrap();
+    assert!(system_b.contains("<user_memories>"));
+    assert!(system_b.contains("- [reply_style] Always reply concisely in bullet points"));
+    assert!(system_b.contains("</user_memories>"));
+    assert_eq!(
+        request_b["messages"][1]["content"].as_str().unwrap(),
+        "What should I cook tonight?"
+    );
+}
+
 async fn read_http_request_body(socket: &mut tokio::net::TcpStream) -> String {
     let mut buf = Vec::with_capacity(4096);
     let mut temp = [0u8; 2048];

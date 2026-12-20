@@ -21,6 +21,7 @@ import uniffi.or_core.ConversationSummary
 import uniffi.or_core.EngineConfig
 import uniffi.or_core.GoogleOAuthClientConfig
 import uniffi.or_core.GoogleOAuthStatus
+import uniffi.or_core.MemoryItem
 import uniffi.or_core.ModelFilter
 import uniffi.or_core.ModelSpec
 import uniffi.or_core.OrEngine
@@ -61,6 +62,7 @@ data class ChatUiState(
     val isRefreshingModels: Boolean = false,
     val skills: List<SkillSummary> = emptyList(),
     val skillTemplates: List<SkillTemplateInfo> = emptyList(),
+    val memories: List<MemoryItem> = emptyList(),
     val inspectedSkill: Skill? = null,
     val conversations: List<ConversationSummary> = emptyList(),
     val conversation: ConversationDetail? = null,
@@ -138,6 +140,7 @@ class ChatViewModel(
                 val models = engine.listModels(filter)
                 val skills = engine.listSkills()
                 val templates = engine.listSkillTemplates()
+                val memories = engine.listMemories()
                 val oauthStatus = engine.getGoogleOauthStatus()
                 val existingConvs = engine.listConversations()
                 val detail = if (existingConvs.isNotEmpty()) {
@@ -154,6 +157,7 @@ class ChatViewModel(
                         models = models,
                         skills = skills,
                         skillTemplates = templates,
+                        memories = memories,
                         conversations = finalConvs,
                         conversation = detail,
                     )
@@ -516,6 +520,42 @@ class ChatViewModel(
         )
     }
 
+    // --- Memory ---
+
+    fun saveMemory(id: String?, key: String, content: String, onSaved: () -> Unit = {}) {
+        launchCore(
+            block = {
+                engine.saveMemory(id, key, content)
+                engine.listMemories()
+            },
+            onSuccess = { updated ->
+                _uiState.update { it.copy(memories = updated, errorMessage = null) }
+                onSaved()
+            },
+        )
+    }
+
+    fun deleteMemory(idOrKey: String) {
+        launchCore(
+            block = {
+                engine.deleteMemory(idOrKey)
+                engine.listMemories()
+            },
+            onSuccess = { updated ->
+                _uiState.update { it.copy(memories = updated) }
+            },
+        )
+    }
+
+    fun clearMemories() {
+        launchCore(
+            block = { engine.clearMemories() },
+            onSuccess = {
+                _uiState.update { it.copy(memories = emptyList()) }
+            },
+        )
+    }
+
     // --- Turn Streaming ---
 
     fun sendMessage(prompt: String) {
@@ -600,6 +640,17 @@ class ChatViewModel(
                     }
                 }
             }
+            TurnEvent.MemoriesUpdated -> {
+                viewModelScope.launch(Dispatchers.IO) {
+                    val refreshedMemories = runCatching { engine.listMemories() }.getOrNull()
+                    if (turnId != turnGeneration.get()) {
+                        return@launch
+                    }
+                    if (refreshedMemories != null) {
+                        _uiState.update { state -> state.copy(memories = refreshedMemories) }
+                    }
+                }
+            }
             is TurnEvent.ToolCallStarted -> _uiState.update { state ->
                 val streaming = state.streaming ?: return@update state
                 val running = ToolCallRecord(
@@ -643,12 +694,14 @@ class ChatViewModel(
                     val refreshedDetail = runCatching { engine.getConversation(convId) }.getOrNull()
                     val refreshedConvs = runCatching { engine.listConversations() }.getOrNull()
                     val refreshedSkills = runCatching { engine.listSkills() }.getOrNull()
+                    val refreshedMemories = runCatching { engine.listMemories() }.getOrNull()
                     if (turnId != turnGeneration.get() || _uiState.value.conversation?.id != convId) {
                         return@launch
                     }
                     _uiState.update { state ->
                         state.copy(
                             skills = refreshedSkills ?: state.skills,
+                            memories = refreshedMemories ?: state.memories,
                             conversation = refreshedDetail ?: state.conversation,
                             conversations = refreshedConvs ?: state.conversations,
                             streaming = null,

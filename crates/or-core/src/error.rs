@@ -22,6 +22,12 @@ pub enum CoreError {
     #[error("Invalid SKILL.md format: {reason}")]
     InvalidSkillFormat { reason: String },
 
+    #[error("Invalid memory: {reason}")]
+    InvalidMemory { reason: String },
+
+    #[error("Memory not found: {id_or_key}")]
+    MemoryNotFound { id_or_key: String },
+
     #[error("Selected model '{model_id}' does not support tool calling required by skill '{skill_id}'")]
     IncompatibleSkillTools {
         model_id: String,

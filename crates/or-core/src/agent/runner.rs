@@ -9,13 +9,14 @@ use uuid::Uuid;
 use crate::agent::executor::ToolDispatcher;
 use crate::agent::meta_tools::{
     META_SKILL_ID, MetaTool, SKILL_MANAGER_SYSTEM_GUIDANCE, commit_skill_install,
-    commit_skill_toggle, execute_skill_catalog, meta_tool_defs, prepare_skill_install,
-    prepare_skill_toggle,
+    commit_skill_toggle, execute_memory_delete, execute_memory_save, execute_skill_catalog,
+    meta_tool_defs, prepare_skill_install, prepare_skill_toggle,
 };
 use crate::domain::conversation::{
     MessageRecord, MessageRole, ToolCallRecord, ToolCallStatus, TurnEvent, TurnObserver, TurnUsage,
     UrlCitation,
 };
+use crate::domain::memory::format_memories_section;
 use crate::domain::model::ModelSpec;
 use crate::domain::skill::{Skill, compose_system_prompt};
 use crate::domain::tool::{
@@ -81,12 +82,28 @@ pub(crate) async fn run_agent_turn(mut ctx: TurnContext) {
             }
         };
 
-        let base_guidance = if ctx.model.capabilities.supports_tools {
-            Some(SKILL_MANAGER_SYSTEM_GUIDANCE)
-        } else {
-            None
+        let memories = match ctx.storage.list_memories() {
+            Ok(memories) => memories,
+            Err(error) => {
+                ctx.observer.on_event(TurnEvent::TurnFailed { error });
+                return;
+            }
         };
-        let system_prompt = compose_system_prompt(base_guidance, &active_skills);
+        let memory_section = format_memories_section(&memories);
+
+        let mut base_sections: Vec<&str> = Vec::new();
+        if ctx.model.capabilities.supports_tools {
+            base_sections.push(SKILL_MANAGER_SYSTEM_GUIDANCE);
+        }
+        if let Some(section) = memory_section.as_deref() {
+            base_sections.push(section);
+        }
+        let base_guidance = if base_sections.is_empty() {
+            None
+        } else {
+            Some(base_sections.join("\n\n"))
+        };
+        let system_prompt = compose_system_prompt(base_guidance.as_deref(), &active_skills);
         let server_web_search = resolve_server_web_search(ctx.web_search, &active_skills);
 
         let mut tool_lookup: HashMap<String, ResolvedTool> = HashMap::new();
@@ -365,7 +382,7 @@ fn finish_tool_call(
     });
 }
 
-/// Executes `skill_catalog`, `skill_install`, or `skill_set_enabled`.
+/// Executes `skill_catalog`, `skill_install`, `skill_set_enabled`, `memory_save`, or `memory_delete`.
 /// Returns `None` only when the turn was cooperatively cancelled while awaiting approval.
 async fn handle_meta_tool_call(
     ctx: &TurnContext,
@@ -454,6 +471,26 @@ async fn handle_meta_tool_call(
                 Ok((out, active_skill_ids)) => {
                     ctx.observer
                         .on_event(TurnEvent::SkillsUpdated { active_skill_ids });
+                    (ToolCallStatus::Succeeded, out)
+                }
+                Err(e) => (ToolCallStatus::Failed, format!("Tool error: {e}")),
+            };
+            Some(outcome)
+        }
+        MetaTool::MemorySave => {
+            let outcome = match execute_memory_save(&ctx.storage, &call.arguments_json) {
+                Ok(out) => {
+                    ctx.observer.on_event(TurnEvent::MemoriesUpdated);
+                    (ToolCallStatus::Succeeded, out)
+                }
+                Err(e) => (ToolCallStatus::Failed, format!("Tool error: {e}")),
+            };
+            Some(outcome)
+        }
+        MetaTool::MemoryDelete => {
+            let outcome = match execute_memory_delete(&ctx.storage, &call.arguments_json) {
+                Ok(out) => {
+                    ctx.observer.on_event(TurnEvent::MemoriesUpdated);
                     (ToolCallStatus::Succeeded, out)
                 }
                 Err(e) => (ToolCallStatus::Failed, format!("Tool error: {e}")),

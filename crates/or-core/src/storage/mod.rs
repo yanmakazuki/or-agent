@@ -6,6 +6,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params, params_from_i
 use uuid::Uuid;
 
 use crate::domain::conversation::{ConversationSummary, MessageRecord, MessageRole};
+use crate::domain::memory::{MAX_MEMORIES, MemoryItem, validate_memory_input};
 use crate::domain::model::{ModelCapabilities, ModelFilter, ModelSpec, TokenPricing};
 use crate::domain::skill::Skill;
 use crate::domain::tool::WebSearchConfig;
@@ -93,6 +94,14 @@ impl Storage {
                 created_at_ms INTEGER NOT NULL
             );
             CREATE INDEX IF NOT EXISTS idx_messages_conv_seq ON messages(conversation_id, seq);
+
+            CREATE TABLE IF NOT EXISTS memories (
+                id TEXT PRIMARY KEY,
+                key TEXT NOT NULL DEFAULT '',
+                content TEXT NOT NULL,
+                updated_at_ms INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_memories_updated ON memories(updated_at_ms DESC);
             ",
         )?;
         Ok(())
@@ -673,6 +682,133 @@ impl Storage {
         tx.commit()?;
         Ok(())
     }
+
+    pub(crate) fn list_memories(&self) -> CoreResult<Vec<MemoryItem>> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, key, content, updated_at_ms
+             FROM memories
+             ORDER BY updated_at_ms DESC, id ASC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok(MemoryItem {
+                id: row.get(0)?,
+                key: row.get(1)?,
+                content: row.get(2)?,
+                updated_at_unix_ms: row.get(3)?,
+            })
+        })?;
+
+        let mut memories = Vec::new();
+        for row in rows {
+            memories.push(row?);
+        }
+        Ok(memories)
+    }
+
+    pub(crate) fn upsert_memory(
+        &self,
+        id: Option<&str>,
+        key: &str,
+        content: &str,
+    ) -> CoreResult<MemoryItem> {
+        let (normalized_key, normalized_content) = validate_memory_input(key, content)?;
+        let now = Utc::now().timestamp_millis();
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction()?;
+
+        let existing_id: Option<String> = match id.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(existing_id) => tx
+                .query_row(
+                    "SELECT id FROM memories WHERE id = ?1",
+                    params![existing_id],
+                    |row| row.get(0),
+                )
+                .optional()?,
+            None => None,
+        };
+
+        let target_id = match existing_id {
+            Some(existing_id) => Some(existing_id),
+            None if !normalized_key.is_empty() => tx
+                .query_row(
+                    "SELECT id FROM memories
+                     WHERE LOWER(key) = LOWER(?1)
+                     ORDER BY updated_at_ms DESC, id ASC
+                     LIMIT 1",
+                    params![normalized_key],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()?,
+            None => None,
+        };
+
+        let item = if let Some(target_id) = target_id {
+            tx.execute(
+                "UPDATE memories
+                 SET key = ?1, content = ?2, updated_at_ms = ?3
+                 WHERE id = ?4",
+                params![normalized_key, normalized_content, now, target_id],
+            )?;
+            MemoryItem {
+                id: target_id,
+                key: normalized_key,
+                content: normalized_content,
+                updated_at_unix_ms: now,
+            }
+        } else {
+            let count: i64 = tx.query_row("SELECT COUNT(*) FROM memories", [], |row| row.get(0))?;
+            if count as usize >= MAX_MEMORIES {
+                return Err(CoreError::InvalidMemory {
+                    reason: format!(
+                        "memory limit ({MAX_MEMORIES}) reached; delete old memories first"
+                    ),
+                });
+            }
+            let new_id = Uuid::new_v4().to_string();
+            tx.execute(
+                "INSERT INTO memories (id, key, content, updated_at_ms)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![new_id, normalized_key, normalized_content, now],
+            )?;
+            MemoryItem {
+                id: new_id,
+                key: normalized_key,
+                content: normalized_content,
+                updated_at_unix_ms: now,
+            }
+        };
+
+        tx.commit()?;
+        Ok(item)
+    }
+
+    pub(crate) fn delete_memory(&self, id_or_key: &str) -> CoreResult<()> {
+        let needle = id_or_key.trim();
+        if needle.is_empty() {
+            return Err(CoreError::MemoryNotFound {
+                id_or_key: id_or_key.to_owned(),
+            });
+        }
+        let conn = self.lock_conn()?;
+        let deleted = conn.execute(
+            "DELETE FROM memories
+             WHERE id = ?1 OR LOWER(key) = LOWER(?1)",
+            params![needle],
+        )?;
+        if deleted == 0 {
+            return Err(CoreError::MemoryNotFound {
+                id_or_key: needle.to_owned(),
+            });
+        }
+        Ok(())
+    }
+
+    pub(crate) fn clear_memories(&self) -> CoreResult<()> {
+        let conn = self.lock_conn()?;
+        conn.execute("DELETE FROM memories", [])?;
+        Ok(())
+    }
 }
 
 fn derive_title_from_prompt(prompt: &str) -> String {
@@ -819,5 +955,127 @@ mod tests {
             .unwrap();
         assert_eq!(res2.len(), 1);
         assert_eq!(res2[0].id, "deepseek/deepseek-v4.1-flash-1214");
+    }
+
+    #[test]
+    fn memories_upsert_by_key_deduplicates_and_update_by_id() {
+        let storage = Storage::open(":memory:").unwrap();
+
+        let first = storage
+            .upsert_memory(None, "  Reply   Style ", "Use bullet points")
+            .unwrap();
+        assert_eq!(first.key, "reply_style");
+        assert_eq!(first.content, "Use bullet points");
+
+        let second = storage
+            .upsert_memory(None, "REPLY_STYLE", "Use concise bullets")
+            .unwrap();
+        assert_eq!(second.id, first.id);
+        assert_eq!(second.content, "Use concise bullets");
+        assert_eq!(storage.list_memories().unwrap().len(), 1);
+
+        let updated = storage
+            .upsert_memory(Some(&first.id), "timezone", "JST")
+            .unwrap();
+        assert_eq!(updated.id, first.id);
+        let list = storage.list_memories().unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].key, "timezone");
+        assert_eq!(list[0].content, "JST");
+
+        let unkeyed = storage
+            .upsert_memory(Some(&first.id), "", "Still the same row")
+            .unwrap();
+        assert_eq!(unkeyed.id, first.id);
+        assert_eq!(unkeyed.key, "");
+        assert_eq!(storage.list_memories().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn unkeyed_notes_do_not_overwrite_each_other() {
+        let storage = Storage::open(":memory:").unwrap();
+        let a = storage.upsert_memory(None, "", "Note A").unwrap();
+        let b = storage.upsert_memory(None, "", "Note B").unwrap();
+        assert_ne!(a.id, b.id);
+        assert_eq!(storage.list_memories().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn memories_delete_by_key_or_id_and_clear() {
+        let storage = Storage::open(":memory:").unwrap();
+        storage.upsert_memory(None, "timezone", "JST").unwrap();
+        let by_id = storage
+            .upsert_memory(None, "reply_style", "bullets")
+            .unwrap();
+        let unkeyed = storage.upsert_memory(None, "", "unkeyed").unwrap();
+
+        storage.delete_memory(" TIMEZONE ").unwrap();
+        storage.delete_memory(&by_id.id).unwrap();
+        let remaining = storage.list_memories().unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].id, unkeyed.id);
+
+        assert!(matches!(
+            storage.delete_memory("missing"),
+            Err(CoreError::MemoryNotFound { .. })
+        ));
+        assert!(matches!(
+            storage.delete_memory(""),
+            Err(CoreError::MemoryNotFound { .. })
+        ));
+
+        storage.clear_memories().unwrap();
+        assert!(storage.list_memories().unwrap().is_empty());
+    }
+
+    #[test]
+    fn memories_enforce_max_limit_only_on_insert() {
+        let storage = Storage::open(":memory:").unwrap();
+        for index in 0..MAX_MEMORIES {
+            storage
+                .upsert_memory(None, &format!("key_{index}"), &format!("value {index}"))
+                .unwrap();
+        }
+
+        let err = storage
+            .upsert_memory(None, "overflow", "one too many")
+            .unwrap_err();
+        assert!(matches!(err, CoreError::InvalidMemory { .. }));
+
+        // Updating an existing memory still works at the cap.
+        let existing = storage.list_memories().unwrap().into_iter().next().unwrap();
+        let updated = storage
+            .upsert_memory(Some(&existing.id), &existing.key, "updated at cap")
+            .unwrap();
+        assert_eq!(updated.id, existing.id);
+        assert_eq!(updated.content, "updated at cap");
+
+        // Deleting frees a slot for a new memory.
+        storage.delete_memory(&existing.id).unwrap();
+        let inserted = storage.upsert_memory(None, "overflow", "now fits").unwrap();
+        assert_eq!(inserted.key, "overflow");
+        assert_eq!(storage.list_memories().unwrap().len(), MAX_MEMORIES);
+    }
+
+    #[test]
+    fn memories_reject_secrets_and_order_newest_first() {
+        let storage = Storage::open(":memory:").unwrap();
+        let err = storage
+            .upsert_memory(None, "token", "sk-or-v1-secret")
+            .unwrap_err();
+        assert!(matches!(err, CoreError::InvalidMemory { .. }));
+        let err = storage
+            .upsert_memory(None, "token", "ya29.a0AfH6SMB")
+            .unwrap_err();
+        assert!(matches!(err, CoreError::InvalidMemory { .. }));
+        assert!(storage.list_memories().unwrap().is_empty());
+
+        let first = storage.upsert_memory(None, "a", "first").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        let second = storage.upsert_memory(None, "b", "second").unwrap();
+        let list = storage.list_memories().unwrap();
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].id, second.id);
+        assert_eq!(list[1].id, first.id);
     }
 }

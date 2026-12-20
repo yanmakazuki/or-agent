@@ -106,6 +106,7 @@ pub enum TurnEvent {
     SkillsUpdated {
         active_skill_ids: Vec<String>,
     },
+    MemoriesUpdated,
     ToolCallStarted {
         call_id: String,
         skill_id: String,

@@ -22,6 +22,7 @@ use crate::agent::runner::{PendingApprovals, TurnContext, run_agent_turn};
 use crate::domain::conversation::{
     ConversationDetail, ConversationSummary, MessageRecord, MessageRole, TurnObserver,
 };
+use crate::domain::memory::MemoryItem;
 use crate::domain::model::{ModelFilter, ModelSpec, ToolFallbackPolicy, check_compatibility};
 use crate::domain::skill::{
     REMOVED_SKILL_IDS, Skill, SkillSource, SkillSummary, SkillTemplateInfo,
@@ -183,6 +184,31 @@ impl OrEngine {
 
     pub fn delete_skill(&self, skill_id: String) -> CoreResult<()> {
         self.storage.delete_skill(&skill_id)
+    }
+
+    // --- Global Cross-Chat Memory ---
+
+    pub fn list_memories(&self) -> CoreResult<Vec<MemoryItem>> {
+        self.storage.list_memories()
+    }
+
+    /// Save or update a durable memory. Passing an existing `id` updates that row,
+    /// and a non-empty `key` upserts any memory with the same key.
+    pub fn save_memory(
+        &self,
+        id: Option<String>,
+        key: String,
+        content: String,
+    ) -> CoreResult<MemoryItem> {
+        self.storage.upsert_memory(id.as_deref(), &key, &content)
+    }
+
+    pub fn delete_memory(&self, id_or_key: String) -> CoreResult<()> {
+        self.storage.delete_memory(&id_or_key)
+    }
+
+    pub fn clear_memories(&self) -> CoreResult<()> {
+        self.storage.clear_memories()
     }
 
     // --- Google Workspace OAuth 2.0 & Named Bearer Secrets ---
